@@ -2,15 +2,17 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSy
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { parseArgs } from 'node:util';
+import { discoverCodingTools, discoveryIgnores, validateRuntimes } from './discover-coding-tools.mjs';
 import { assert, object } from '../skills/opencode-executor/scripts/routing-schema.mjs';
 import { atomicJSON } from '../skills/opencode-executor/scripts/budget.mjs';
 
 const library = realpathSync(resolve(dirname(fileURLToPath(import.meta.url)), '..'));
 const present = path => { try { return lstatSync(path); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
-const args = process.argv.slice(2);
 try {
-  assert(args.length === 0 || (args.length === 2 && args[0] === '--project' && args[1]), 'Use connect-project.mjs [--project path]');
-  const root = realpathSync(args[1] ?? process.cwd());
+  const { values } = parseArgs({ options: { project: { type: 'string' }, runtime: { type: 'string', multiple: true } } });
+  validateRuntimes(values.runtime ?? []);
+  const root = realpathSync(values.project ?? process.cwd());
   assert(existsSync(join(library, 'SKILL.md')), 'Missing efficiency entrypoint');
   const gitRoot = execFileSync('git', ['-C', root, 'rev-parse', '--show-toplevel'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   assert(root === realpathSync(gitRoot) && root !== library, 'Run from a consumer Git root, not the library');
@@ -49,7 +51,7 @@ try {
   for (const name of legacy) unlinkSync(join(discovery, name));
   const content = ignoreInfo ? readFileSync(ignore, 'utf8') : '';
   // A trailing slash would match directories only, not the ./skills symlink.
-  const rules = ['/skills', '/artifacts/opencode/', '/.agents/skills-setup.json'];
+  const rules = ['/skills', '/artifacts/opencode/', '/.agents/skills-setup.json', ...discoveryIgnores];
   const missing = rules.filter(rule => !content.split(/\r?\n/).includes(rule));
   if (missing.length) appendFileSync(ignore, `${content && !content.endsWith('\n') ? '\n' : ''}${missing.join('\n')}\n`);
   const update = !markerInfo;
@@ -60,7 +62,8 @@ try {
       { cwd: root, stdio: ['ignore', 'inherit', 'inherit'] });
     atomicJSON(marker, { schema_version: 1, catalog_initialized_at: new Date().toISOString() }, 2);
   }
-  writeSync(1, JSON.stringify({ status: 'connected', skill: 'cost-efficient-prompts', catalog_updated: update, next: 'Read skills/SKILL.md; consumer rules own implementation.' }) + '\n');
+  const codingTools = discoverCodingTools({ root, runtimes: values.runtime ?? [] });
+  writeSync(1, JSON.stringify({ status: 'connected', skill: 'cost-efficient-prompts', catalog_updated: update, coding_tools: codingTools.status, next: 'Read skills/SKILL.md; consumer rules own implementation.' }) + '\n');
 } catch (e) {
   writeSync(2, `Project connection failed: ${e.safe ? e.message : 'inspect existing links/configuration and updater diagnostics; no setup success recorded'}\n`);
   process.exitCode = 65;

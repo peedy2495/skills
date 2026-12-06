@@ -35,7 +35,9 @@ Manual loading: create the absent root link with `ln -s ../skills skills` and ad
 
 **Explicit first connection authorizes metadata-only OpenCode catalog capture**, even if another project initialized the global catalog. Success writes consumer-local `.agents/skills-setup.json`; failure leaves retryable links. Later connections skip capture. No inference, quality guesses, model approval or spending authorization; new combinations remain unassessed. This updates routing metadata, not OpenCode itself/cache. [Catalog maintenance](skills/opencode-executor/references/catalog-update.md) owns further explicit updates; missing/stale data never authorizes refresh.
 
-The helper appends ignores for `/skills`, `/artifacts/opencode/`, `/.agents/skills-setup.json`. Generated links derive from the actual checkout; cloning/moving the sibling layout keeps them portable. CI provisions its own runtime state. Runner dependencies: Bash, Git, Node.js 18+ and supported OpenCode; account adapters document optional tools. No credentials/account state are distributed.
+The helper appends ignores for `/skills`, `/artifacts/opencode/`, `/.agents/skills-setup.json` and `/.agents/coding-tools.json`. It initializes portable coding-tool discovery once, without probing executables or services; use `--runtime t3code` when that runtime is actually known. Reconnection reuses the result. See [agent coordination](references/agent-coordination.md) for explicit refresh, supported tool identities and event-based supervision. The profile uses relative project evidence, not machine paths or credentials. An ignored profile can move with the project; Git does not distribute it to another checkout.
+
+Generated links derive from the actual checkout; cloning/moving the sibling layout keeps them portable. CI provisions its own runtime state. Runner dependencies: Bash, Git, Node.js 18+ and supported OpenCode; account adapters document optional tools. No credentials/account state are distributed.
 
 ## Delegate only when economical
 

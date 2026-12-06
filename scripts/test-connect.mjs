@@ -12,6 +12,7 @@ after(() => rmSync(base, { recursive: true, force: true }));
 const library = join(base, 'skills'), bin = join(base, 'bin');
 mkdirSync(join(library, 'scripts'), { recursive: true }); mkdirSync(bin);
 cpSync(join(source, 'scripts/connect-project.mjs'), join(library, 'scripts/connect-project.mjs'));
+cpSync(join(source, 'scripts/discover-coding-tools.mjs'), join(library, 'scripts/discover-coding-tools.mjs'));
 cpSync(join(source, 'SKILL.md'), join(library, 'SKILL.md'));
 for (const skill of ['opencode-executor', 'llm-usage']) cpSync(join(source, 'skills', skill), join(library, 'skills', skill), { recursive: true });
 const calls = join(base, 'calls.jsonl');
@@ -54,7 +55,7 @@ test('fresh V2 consumer links sibling checkout and discovery, updates once, pres
   const marker = readFileSync(join(root, '.agents/skills-setup.json'), 'utf8'), before = readFileSync(calls, 'utf8');
   const again = connect(root); assert.equal(again.status, 0, again.stderr); assert.match(again.stdout, /"catalog_updated":false/);
   assert.equal(readFileSync(calls, 'utf8'), before); assert.equal(readFileSync(join(root, '.agents/skills-setup.json'), 'utf8'), marker);
-  for (const path of ['skills', 'artifacts/opencode/run.json', '.agents/skills-setup.json']) {
+  for (const path of ['skills', 'artifacts/opencode/run.json', '.agents/skills-setup.json', '.agents/coding-tools.json']) {
     const ignored = spawnSync('git', ['-C', root, 'check-ignore', '--no-index', path], { env, encoding: 'utf8' });
     assert.equal(ignored.status, 0, ignored.stderr + path);
   }
@@ -67,6 +68,15 @@ test('each new project captures metadata even with a global catalog; pre-existin
   const root = fixture(); symlinkSync('../skills', join(root, 'skills'));
   const before = readFileSync(calls, 'utf8'); const result = connect(root);
   assert.equal(result.status, 0, result.stderr); assert.notEqual(readFileSync(calls, 'utf8'), before);
+});
+
+test('first connection can declare its known host, caches discovery and supports the relative consumer CLI', () => {
+  const root = fixture(); const connected = connect(root, {}, root, ['--runtime', 't3code']); assert.equal(connected.status, 0, connected.stderr);
+  const profile = join(root, '.agents/coding-tools.json'), before = readFileSync(profile, 'utf8');
+  assert.equal(JSON.parse(before).tools.t3code.usage, 'declared');
+  const again = connect(root); assert.equal(again.status, 0, again.stderr); assert.equal(readFileSync(profile, 'utf8'), before);
+  const check = spawnSync(process.execPath, [join(root, 'skills/scripts/discover-coding-tools.mjs'), '--check'], { cwd: root, env, encoding: 'utf8' });
+  assert.equal(check.status, 0, check.stderr); assert.equal(JSON.parse(check.stdout).status, 'valid');
 });
 
 test('failed initialization keeps retryable links and no success marker', () => {

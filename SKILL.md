@@ -11,7 +11,8 @@ Select the smallest relevant project files/instructions. Reuse unchanged applica
 
 Load one conditional route:
 
-- Missing/broken integration: [setup](README.md#connect-a-project); first connection captures only OpenCode model metadata once.
+- Missing/broken integration: [setup](README.md#connect-a-project); first connection records OpenCode catalog metadata and project coding-tool discovery once, without inference.
+- Delegation or external job coordination: [agent coordination](references/agent-coordination.md); reuse the ignored project discovery, prefer native events and split only independent work packages. No repeated discovery or status polling.
 - Substantial authorized delegation: [executor](skills/opencode-executor/SKILL.md); configured routing selects eligible model/variant within budgets.
 - Before a direct work package or on quota requests: [usage](skills/llm-usage/SKILL.md). Delegated starts refresh shared provider observations in the runner; do not query twice. No manual quota maintenance.
 - Explicit model catalog update: [catalog maintenance](skills/opencode-executor/references/catalog-update.md); capture inventory, then research missing assessments. Reuse valid ratings; metadata-only capture requires that scope.
