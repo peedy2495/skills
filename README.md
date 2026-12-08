@@ -39,6 +39,15 @@ The helper appends ignores for `/skills`, `/artifacts/opencode/`, `/.agents/skil
 
 Generated links derive from the actual checkout; cloning/moving the sibling layout keeps them portable. CI provisions its own runtime state. Runner dependencies: Bash, Git, Node.js 18+ and supported OpenCode; account adapters document optional tools. No credentials/account state are distributed.
 
+## Coordinate existing jobs
+
+The [agent coordination contract](references/agent-coordination.md) owns native-event
+preference, authorized webhook alternatives, one return transport per event and the
+distinction between delivery and supervisor processing. Project discovery supplies
+cached planning evidence, not a live capability or delivery check. Concrete bridges,
+acknowledgement storage and product integrations remain owned by the host or consumer;
+this library supplies no notification service or application-specific workflow.
+
 ## Delegate only when economical
 
 Direct work needs no executor profile. For delegation create secret-free consumer `.agents/executor.json` containing only its applicable instruction paths:
