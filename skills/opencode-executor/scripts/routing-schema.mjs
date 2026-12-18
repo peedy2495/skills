@@ -117,6 +117,11 @@ export function catalog(c) {
   }
   return c;
 }
+export function taskDirectory(id = process.env.SKILLS_PACKAGE_ID) {
+  if (!id) return '.agents';
+  assert(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(id), 'Invalid package ID');
+  return '.agents/packages/' + id;
+}
 export function configuration(root) {
   const shared = consumerConfiguration();
   const overrides = existsSync(local(root, '.agents/routing-policy.json')) ? json(root, '.agents/routing-policy.json') : null;
@@ -157,14 +162,35 @@ export function configuration(root) {
       }
     }
   }
-  const t = json(root, '.agents/executor-task.json');
-  object(t, ['schema_version', 'task_id', 'operations', 'complexity', 'risk', 'validation', 'context_tokens', 'output_tokens', 'estimated_tokens', 'phase']);
+  const t = json(root, taskDirectory() + '/executor-task.json');
+  object(t, ['schema_version', 'task_id', 'operations', 'complexity', 'risk', 'validation', 'context_tokens', 'output_tokens', 'estimated_tokens', 'phase'], ['supervision','host']);
   assert(t.schema_version === 1 && text(t.task_id) && ['implementation', 'repair', 'validation', 'specialist'].includes(t.phase), 'Invalid task');
   assert(Array.isArray(t.operations) && t.operations.length > 0 && t.operations.every(k => ['implementation', 'debugging', 'refactoring'].includes(k)), 'Invalid task operations');
   assert(['complexity', 'risk', 'validation'].every(k => integer(t[k]) && t[k] <= 3), 'Invalid task features');
-  assert(integer(t.context_tokens) && t.context_tokens > 0 && integer(t.output_tokens) && t.output_tokens > 0, 'Invalid context requirement');
-  object(t.estimated_tokens, ['input', 'output', 'cache_read', 'cache_write']);
-  assert(Object.values(t.estimated_tokens).every(integer) && Object.values(t.estimated_tokens).some(n => n > 0), 'Missing usage estimate');
-  return { c, p, b, t, catalog_scope: scope, ...(shared ? { shared_pool: { directory: shared.directory, credits: shared.credits, refresh_codex: true } } : {}) };
+  function estimate(v) {
+    assert(integer(v.context_tokens) && v.context_tokens > 0 && integer(v.output_tokens) && v.output_tokens > 0, 'Invalid context requirement');
+    object(v.estimated_tokens, ['input', 'output', 'cache_read', 'cache_write']);
+    assert(Object.values(v.estimated_tokens).every(integer) && Object.values(v.estimated_tokens).some(n => n > 0), 'Missing usage estimate');
+  }
+  estimate(t);
+  if (t.host !== undefined) {
+    object(t.host, ['model','effort']);
+    assert(/^gpt-[a-zA-Z0-9._-]+$/.test(t.host.model) && text(t.host.effort), 'Invalid GPT host identity');
+  }
+  const automatic = t.supervision === undefined && !process.env.SKILLS_PACKAGE_ID;
+  if (t.supervision !== false) {
+    if (t.supervision === undefined) t.supervision = {};
+    object(t.supervision, [], ['dispatch', 'review', 'repair']);
+    const { context_tokens, output_tokens, estimated_tokens } = t;
+    for (const stage of ['dispatch', 'review', 'repair']) {
+      if (!Object.hasOwn(t.supervision, stage)) t.supervision[stage] = { context_tokens, output_tokens, estimated_tokens };
+    }
+    for (const stage of Object.values(t.supervision)) {
+      object(stage, ['context_tokens', 'output_tokens', 'estimated_tokens']);
+      estimate(stage);
+    }
+  }
+  if (process.env.SKILLS_PACKAGE_ID) assert(t.task_id === process.env.SKILLS_PACKAGE_ID && t.supervision, 'Batch requires matching supervised packages');
+  return { c, p, b, t, automatic, catalog_scope: scope, ...(shared ? { shared_pool: { directory: shared.directory, credits: shared.credits, refresh_codex: true } } : {}) };
 }
-export const taskClass = t => JSON.stringify([[...new Set(t.operations)].sort(), t.complexity, t.risk, t.validation]);
+export const taskClass = t => JSON.stringify([...(t.supervisor ? [t.supervisor] : []), [...new Set(t.operations)].sort(), t.complexity, t.risk, t.validation]);

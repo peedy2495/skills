@@ -3,6 +3,9 @@ import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assert, object, key } from './routing-schema.mjs';
 
+export const supervisorApproved = e => e.billing === 'go' &&
+  ['opencode-go/glm-5.3', 'opencode-go/kimi-k3.1-pro'].includes(e.model);
+
 export const emergencyApproved = (entry, families = []) => /^(opencode|opencode-go)\//.test(entry.model) &&
   families.some(f => entry.model.split('/')[1].startsWith(`${f}-`)) && ['free', 'go', 'paid'].includes(entry.billing);
 
@@ -35,7 +38,7 @@ export function consumerConfiguration() {
   const g = JSON.parse(readFileSync(file, 'utf8'));
   object(g, ['schema_version', 'enabled', 'catalog', 'selection', 'minimum_score', 'allow_provisional', 'auto_fallback', 'reserve_multiplier', 'credits', 'refresh_codex'], ['emergency_families']);
   assert(g.emergency_families === undefined || (Array.isArray(g.emergency_families) && g.emergency_families.every(f => ['deepseek', 'muse', 'glm'].includes(f))), 'Invalid emergency model families');
-  assert(g.schema_version === 1 && g.enabled === true && g.catalog === 'global' && g.selection === 'qualified-free-then-go', 'Invalid shared routing configuration');
+  assert(g.schema_version === 1 && g.enabled === true && g.catalog === 'global' && ['qualified-free-then-go','go-value-then-free'].includes(g.selection), 'Invalid shared routing configuration');
   assert(Number.isInteger(g.minimum_score) && g.minimum_score >= 1 && g.minimum_score <= 3 && typeof g.allow_provisional === 'boolean' && typeof g.auto_fallback === 'boolean', 'Invalid shared model qualification');
   assert(Number.isFinite(g.reserve_multiplier) && g.reserve_multiplier >= 1 && g.credits === 'credits.json' && g.refresh_codex === true, 'Shared provider pool and automatic account refresh are required');
   if (existsSync(credits)) {
@@ -48,7 +51,7 @@ export function consumerConfiguration() {
 export function sharedPolicy(g, c, local = null, root = '.') {
   const refs = entries => entries.map(({ model, variant }) => ({ model, variant }));
   const emergency = g.emergency_families ?? [];
-  const candidates = [...c.entries, ...(c.unassessed ?? []).filter(e => emergencyApproved(e, emergency))];
+  const candidates = [...c.entries, ...(c.unassessed ?? []).filter(e => emergencyApproved(e, emergency) || supervisorApproved(e))];
   const p = { schema_version: 1, enabled: true, catalog: 'global',
     minimum_score: g.minimum_score, allow_provisional: g.allow_provisional, auto_fallback: g.auto_fallback,
     reserve_multiplier: g.reserve_multiplier, credits: g.credits,

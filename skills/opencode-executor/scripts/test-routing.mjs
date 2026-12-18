@@ -90,7 +90,7 @@ function fixture() {
   const cap = { tokens: 10000, credits: 10000 };
   save(root, '.agents/budget.json', { schema_version: 1, period: 'fixture-period', credit_unit: 'microUSD', enforcement: 'estimated', project: cap,
     per_run: { tokens: 1000, credits: 1000 }, phases: Object.fromEntries(phases.map(k => [k, cap])), reserves: { repair: { tokens: 100, credits: 100 }, validation: { tokens: 100, credits: 100 } } });
-  save(root, '.agents/executor-task.json', { schema_version: 1, task_id: 'task-fixture', operations: ['implementation'], complexity: 1, risk: 1, validation: 3,
+  save(root, '.agents/executor-task.json', { schema_version: 1, task_id: 'task-fixture', supervision: false, operations: ['implementation'], complexity: 1, risk: 1, validation: 3,
     context_tokens: 500, output_tokens: 100, estimated_tokens: { input: 100, output: 100, cache_read: 0, cache_write: 0 }, phase: 'implementation' });
   return root;
 }
@@ -246,7 +246,7 @@ test('every Free start refreshes enabled account windows; disabled checks stay o
   const f = sharedFixture(), original = globalThis.fetch; let requests = 0;
   globalThis.fetch = async (...args) => { requests++; return fakeUsage(usagePayload(requests * 10))(...args); };
   try {
-    for (const expected of [10, 20]) {
+    for (const expected of [20, 40]) {
       const root = fixture(); attachShared(root, f, false);
       const d = await admit(root); assert.equal(d.billing, 'free');
       assert.equal(requests, expected / 10 - 1);
@@ -257,11 +257,11 @@ test('every Free start refreshes enabled account windows; disabled checks stay o
     const d = await admit(root);
     globalThis.fetch = async () => { requests++; return { ok: false, status: 503 }; };
     await claim(root, d.run_id);
-    assert.equal(requests, 3); assert.equal(state(root).runs[d.run_id].state, 'started');
-    assert.equal(f.get().state.snapshot.usage.monthly.percent, 20); assert.equal(f.get().state.last_error.code, 'usage_http_503');
+    assert.equal(requests, 6); assert.equal(state(root).runs[d.run_id].state, 'started');
+    assert.equal(f.get().state.snapshot.usage.monthly.percent, 50); assert.equal(f.get().state.last_error.code, 'usage_http_503');
     const data = f.get(); data.volume.enabled = false; writeFileSync(f.file, JSON.stringify(data));
     const offline = fixture(); attachShared(offline, f, false);
-    const next = await admit(offline); await claim(offline, next.run_id); assert.equal(requests, 3);
+    const next = await admit(offline); await claim(offline, next.run_id); assert.equal(requests, 6);
   } finally { globalThis.fetch = original; }
 });
 test('shared write-ahead reservation survives interrupted local commit instead of replenishing the pool', async () => {
@@ -464,12 +464,12 @@ globalThis.fetch = async (url, options) => {
     const result = spawnSync('bash', [join(scripts, 'execute-plan.sh'), '--project', root], {
       encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20000,
       env: { ...process.env, NODE_OPTIONS: `${process.env.NODE_OPTIONS || ''} --require ${JSON.stringify(preload)}`,
-        ROUTING_TEST_USAGE_TRACE: trace, ROUTING_TEST_USAGE_BLOCK_UNTIL: fallback ? '2' : '1', ROUTING_TEST_SCENARIO: fallback ? 'technical' : 'success' }
+        ROUTING_TEST_USAGE_TRACE: trace, ROUTING_TEST_USAGE_BLOCK_UNTIL: fallback ? '3' : '1', ROUTING_TEST_SCENARIO: fallback ? 'technical' : 'success' }
     });
     successful(result);
     assert.deepEqual(calls(root).map(c => c.model), fallback ? ['fixture/free', 'opencode-go/fixture'] : ['opencode-go/fixture']);
     assert.equal(state(root).tasks['task-fixture'].fallbacks, fallback ? 1 : 0);
-    assert.equal(JSON.parse(readFileSync(trace)), fallback ? 4 : 3);
+    assert.equal(JSON.parse(readFileSync(trace)), fallback ? 5 : 3);
     assert.equal((result.stderr.match(/waiting_for_credits/g) ?? []).length, 1);
     assert.equal(JSON.parse(readFileSync(join(root, 'artifacts/opencode/credit-wait.json'))).status, 'released');
     assert.equal(existsSync(join(root, 'artifacts/opencode/workspace.lock')), false);

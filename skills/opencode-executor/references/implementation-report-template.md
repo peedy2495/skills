@@ -4,7 +4,7 @@ SUCCESS | PARTIAL | BLOCKED
 
 # Implemented
 
-- Max 5 concise observable completions; PARTIAL/BLOCKED: include only the material remaining item.
+- Max 5 concise outcomes. For PARTIAL/BLOCKED name only material remaining work. Give cause, attempted fixes and decision needed under Blockers.
 
 # Changed Files
 

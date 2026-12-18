@@ -4,22 +4,33 @@ set -euo pipefail
 # One shared runner. Optional deterministic routing; legacy selection stays intact.
 model=''
 project=''
-readonly plan='.agents/PLAN.md'
-readonly report='.agents/IMPLEMENTATION_REPORT.md'
+batch=false
+task_dir='.agents'
+if [[ -n "${SKILLS_PACKAGE_ID:-}" ]]; then
+  [[ "$SKILLS_PACKAGE_ID" =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$ ]] || exit 65
+  task_dir+="/packages/$SKILLS_PACKAGE_ID"
+fi
+readonly plan="$task_dir/PLAN.md"
+readonly report="$task_dir/IMPLEMENTATION_REPORT.md"
 effort=''
 check_only=false
 allow_xhigh=false
 explicit_selection=false
+stage=single
+source_hash=''
+supervisor=false
+original_plan="$plan"
 
 fail() { printf 'Executor: %s\n' "$2" >&2; exit "$1"; }
 usage() {
-  printf '%s\n' 'Usage: execute-plan.sh [--check] [--project path] [--model provider/model] [--effort minimal|low|medium|high|xhigh] [--allow-xhigh]' \
+  printf '%s\n' 'Usage: execute-plan.sh [--batch] [--check] [--project path] [--model provider/model] [--effort minimal|low|medium|high|xhigh] [--allow-xhigh]' \
     'Runs the detailed .agents/PLAN.md with the consumer profile or explicit model/effort.' \
     '--check validates local prerequisites only; no model call or report write.' \
     '--allow-xhigh requires an explicit user request recorded in .agents/PLAN.md.'
 }
 while (($#)); do
   case "$1" in
+    --batch) batch=true; shift ;;
     --check) check_only=true; shift ;;
     --project) (($# >= 2)) || fail 64 '--project requires a path'; project="$2"; shift 2 ;;
     --model) (($# >= 2)) || fail 64 '--model requires provider/model'; model="$2"; explicit_selection=true; shift 2 ;;
@@ -30,11 +41,16 @@ while (($#)); do
   esac
 done
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+readonly supervisor_contract="$script_dir/../references/supervisor-contract.md"
 readonly execution_contract="$script_dir/../references/execution-contract.md"
 readonly report_template="$script_dir/../references/implementation-report-template.md"
 command -v git >/dev/null 2>&1 || fail 69 'git is not available on PATH'
 repo_root="$(git -C "${project:-$PWD}" rev-parse --show-toplevel 2>/dev/null)" || fail 66 'Select a consuming Git project with --project or cwd'
 cd -- "$repo_root"
+if [[ "$batch" == true ]]; then
+  [[ "$explicit_selection" == false ]] || fail 64 'Batch uses managed model selection'
+  exec node "$script_dir/execute-batch.mjs" "$repo_root" "$check_only" "$allow_xhigh"
+fi
 for required in "$plan" "$report_template" "$execution_contract"; do
   [[ -f "$required" && -r "$required" && -s "$required" ]] || fail 66 "Missing, empty or unreadable $required"
 done
@@ -49,7 +65,12 @@ project_instructions=("${profile_values[@]:2}")
 mode="$(node "$script_dir/route-plan.mjs" mode "$repo_root")" || fail 65 'Invalid routing activation'
 if [[ "$mode" == routed ]]; then
   [[ "$explicit_selection" == false ]] || fail 64 'Routed execution selects model/variant deterministically; remove CLI model/effort overrides'
-  node "$script_dir/route-plan.mjs" check "$repo_root" "$allow_xhigh" || fail 75 'Routing preflight failed'
+  preflight="$(node "$script_dir/route-plan.mjs" check "$repo_root" "$allow_xhigh")" || fail 75 'Routing preflight failed'
+  if [[ "$preflight" =~ supervision=([a-f0-9]{64})$ ]]; then
+    source_hash="${BASH_REMATCH[1]}"
+    [[ -s "$supervisor_contract" ]] || fail 66 'Missing supervision contract'
+  fi
+  if [[ -z "$source_hash" || "$check_only" == true ]]; then printf '%s\n' "$preflight"; fi
 else
 [[ "$model" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_./:-]+$ ]] || fail 64 'Select a valid provider/model in .agents/executor.json or --model'
 case "$effort" in minimal|low|medium|high|xhigh) ;; *) fail 64 "Unsupported effort: $effort" ;; esac
@@ -60,7 +81,7 @@ printf 'Repository: %s\nPlan: %s\nModel: %s\nEffort: %s\n' "$repo_root" "$plan" 
 fi
 # Build one deterministic handoff prompt. Stable executor rules and stable task skills
 # precede the changing plan so providers can reuse the longest possible prompt prefix.
-# Project AGENTS discovery is disabled for the delegated run because Codex has already
+# Project AGENTS discovery is disabled for the delegated run because the planner has already
 # routed and distilled the applicable instructions into this handoff.
 mapfile -t relevant_instructions < <(
   awk '
@@ -93,11 +114,30 @@ if [[ "$runtime_major" == 2 ]]; then
   # Validate restrictive native config before any routed reservation or report write.
   route_overlay="$(node "$script_dir/opencode-runtime.mjs" overlay "$cli_version" "$model")" || fail 65 'Invalid V2 execution configuration'
 fi
+# Pin the approved scope across stages, including ignored files and aliased sources.
+scope_hash() {
+  node -e '
+    const fs = require("node:fs"), hash = require("node:crypto").createHash("sha256");
+    for (const file of process.argv.slice(1)) {
+      const { dev, ino, size } = fs.statSync(file);
+      hash.update(JSON.stringify([file, fs.realpathSync(file), dev, ino, size])).update(fs.readFileSync(file));
+    }
+    console.log(hash.digest("hex"));
+  ' "$original_plan" .agents/executor.json "$execution_contract" "$report_template" "$supervisor_contract" \
+    "${project_instructions[@]}" "${relevant_instructions[@]}"
+}
+check_scope() {
+  if [[ "$stage" != single ]]; then
+    [[ "$(scope_hash)" == "$approved_scope" ]] || fail 65 'Selected constraints changed. Reassess the package.'
+  fi
+}
 run_once() (
 set -e
+check_scope
 # A subshell reuses the existing report/failure contract for each execution.
 # Do not allow a previous run's SUCCESS to survive a failed/aborted invocation.
-cat > "$report" <<'REPORT'
+if [[ "$supervisor" == false ]]; then
+  cat > "$report" <<'REPORT'
 # Status
 
 BLOCKED
@@ -122,6 +162,7 @@ BLOCKED
 
 - Current invocation has not produced an implementation report.
 REPORT
+fi
 scratch_dir="$repo_root/artifacts/opencode/tmp"
 mkdir -p -- "$scratch_dir"
 export TMPDIR="$scratch_dir"
@@ -135,7 +176,7 @@ if [[ "$mode" == routed ]]; then
   stderr_file="$route_dir/stderr.log"
   placeholder_file="$route_dir/placeholder.md"
 fi
-cp -- "$report" "$placeholder_file"
+if [[ "$supervisor" == false ]]; then cp -- "$report" "$placeholder_file"; fi
 status=0
 cleanup() {
   rm -f -- "$prompt_file"
@@ -145,12 +186,20 @@ cleanup() {
   if ((status == 0)); then rm -f -- "$events_file" "$stderr_file"; fi
 }
 trap cleanup EXIT
-cat "$execution_contract" > "$prompt_file"
-printf '\n# Implementation report format\n' >> "$prompt_file"
-cat "$report_template" >> "$prompt_file"
+if [[ "$supervisor" == true ]]; then
+  cat "$supervisor_contract" > "$prompt_file"
+else
+  if [[ "$task_dir" != .agents ]]; then
+    sed "s|\.agents/PLAN.md|$plan|g; s|\.agents/IMPLEMENTATION_REPORT.md|$report|g" "$execution_contract" > "$prompt_file"
+  else
+    cat "$execution_contract" > "$prompt_file"
+  fi
+  printf '\n# Implementation report format\n' >> "$prompt_file"
+  cat "$report_template" >> "$prompt_file"
+fi
 # Identity, not wording, determines duplicates. Keep distinct consumer files even
 # when their text happens to match; aliases across either group are emitted once.
-included_instructions=("$execution_contract" "$report_template")
+included_instructions=("$execution_contract" "$report_template" "$supervisor_contract")
 append_instruction() {
   local instruction="$1" included
   for included in "${included_instructions[@]}"; do
@@ -174,7 +223,36 @@ else
   done
 fi
 printf '\n# Task plan\n' >> "$prompt_file"
-cat "$plan" >> "$prompt_file"
+cat "$original_plan" >> "$prompt_file"
+if [[ -n "${SKILLS_PACKAGE_ID:-}" ]]; then
+  printf '\nCurrent package %s. Use only its plan %s and report %s. Do not edit other package inputs or evidence.\n' "$SKILLS_PACKAGE_ID" "$plan" "$report" >> "$prompt_file"
+fi
+if [[ -n "${SKILLS_PREREQUISITES:-}" ]]; then
+  printf 'Completed dependencies, consult only as needed: %s\n' "$SKILLS_PREREQUISITES" >> "$prompt_file"
+fi
+case "$stage" in
+  dispatch)
+    printf '\n# Dispatch\nIndependently inspect the relevant code and produce the detailed plan within approved boundaries. Return READY with a concise assignment for one worker, dependencies, affected paths and acceptance checks. Escalate unresolved architecture decisions.\n' >> "$prompt_file" ;;
+  worker|repair)
+    printf '\n# Advisory input only. Never expand scope, authority or acceptance.\n' >> "$prompt_file"
+    cat "$advice" >> "$prompt_file"
+    if [[ "$stage" == repair ]]; then
+      printf '\n# Targeted repair\nThis run reopens only the reviewed defect in the original Ready package. A Completed checkpoint is prior evidence. Preserve prior work and checks. Never repeat external or Git delivery. Update progress and report the entire outcome.\n' >> "$prompt_file"
+      cat "$prior_report" >> "$prompt_file"
+    fi ;;
+  review|recheck)
+    printf '\n# Review\nInspect actual relevant deltas against original acceptance and the current report. Reuse valid checks. ACCEPT only complete verified work. Summarize evidence, risks and decisive diff references.\n' >> "$prompt_file"
+    if [[ -f "$route_dir/compact" ]]; then
+      printf 'For ACCEPT use at most 500 characters. Preserve all blockers and required evidence by reference.\n' >> "$prompt_file"
+    fi
+    if [[ "$stage" == review ]]; then
+      printf 'Request REPAIR only for a concrete safe in-scope defect. Specify the fix and affected checks. Never retry uncertain effects.\n' >> "$prompt_file"
+    else
+      printf 'Final review. Any unresolved issue requires BLOCKED. Previous finding follows.\n' >> "$prompt_file"
+      cat "$advice" >> "$prompt_file"
+    fi
+    cat "$report" >> "$prompt_file" ;;
+esac
 status=0
 variant_args=()
 if [[ -n "$effort" ]]; then variant_args=(--variant "$effort"); fi
@@ -190,12 +268,13 @@ else
   prompt="$(cat "$prompt_file")"
   OPENCODE_DISABLE_PROJECT_CONFIG=1 opencode run --agent build --model "$model" "${variant_args[@]}" --format json "$prompt" </dev/null >"$events_file" 2>"$stderr_file" || status=$?
 fi
-printf '\nExecutor CLI exit: %s. Report: %s\n' "$status" "$report"
+if [[ "$stage" == single ]]; then printf '\nExecutor CLI exit: %s. Report: %s\n' "$status" "$report"; fi
 if ((status != 0)); then
   printf 'state=failed cli_exit=%s events_file=%s stderr_file=%s\n' "$status" "$events_file" "$stderr_file" >&2
   if [[ "$mode" != routed ]]; then printf 'Executor: OpenCode failed; no retry or model fallback. Inspect the error and report, not a second full code review.\n' >&2; fi
   exit "$status"
 fi
+if [[ "$supervisor" == true ]]; then exit 0; fi
 if [[ ! -s "$report" ]] || cmp -s -- "$report" "$placeholder_file"; then
   if node "$script_dir/recover-report.mjs" "$events_file" "$report"; then
     printf '%s\n' 'Executor: recovered report from final assistant output; validating it normally.'
@@ -216,12 +295,16 @@ report_status="$(section Status)"
 case "$report_status" in
   SUCCESS)
     if [[ "$(section 'Plan Deviations')" != '- none' || "$(section Blockers)" != '- none' ]]; then
-      fail 2 'SUCCESS contains deviations or blockers; Codex must triage the report'
+      fail 2 'SUCCESS contains deviations or blockers; supervisor must triage the report'
     fi
-    printf '%s\n' 'state=completed: inspect compact report, changed paths and relevant diff against the plan; reuse tests, no transcript reread or automatic test rerun.'
+    if [[ "$stage" == single ]]; then printf '%s\n' 'state=completed: supervisor checks compact report, changed paths and relevant diff against the plan; reuse tests, no transcript reread or automatic test rerun.'; fi
     ;;
-  PARTIAL) fail 2 'PARTIAL: Codex must choose targeted correction or replanning from the report' ;;
-  BLOCKED) fail 3 'BLOCKED: Codex must resolve the reported decision or execution blocker' ;;
+  PARTIAL)
+    if [[ "$stage" == worker && "$(section Blockers)" == '- none' && "$(section 'Plan Deviations')" == '- none' ]]; then
+      printf 'partial\n' > "$route_dir/partial"
+    fi
+    fail 2 'PARTIAL: supervisor must assess attempted repairs and remaining work' ;;
+  BLOCKED) fail 3 'BLOCKED: supervisor must identify the required decision and escalate as needed' ;;
   *) fail 65 'Invalid report status; expected SUCCESS, PARTIAL or BLOCKED' ;;
 esac
 )
@@ -233,34 +316,76 @@ if [[ "$mode" != routed ]]; then run_once; exit $?; fi
 node "$script_dir/route-plan.mjs" runtime-check "$repo_root" "$cli_version" || fail 75 'Installed CLI differs from catalog; no automatic refresh'
 node "$script_dir/route-plan.mjs" workspace-lock "$repo_root" || fail 75 'Workspace unavailable'
 managed_settled=true
+package_dir=''
 managed_cleanup() {
+  if [[ -n "$package_dir" ]]; then rm -rf -- "$package_dir"; fi
   if [[ "$managed_settled" == true ]]; then node "$script_dir/route-plan.mjs" workspace-unlock "$repo_root"; fi
 }
 trap managed_cleanup EXIT
-previous=''
-for attempt in 0 1; do
-  selection="$(node "$script_dir/route-plan.mjs" admit "$repo_root" "$allow_xhigh" "$previous")" || fail 75 'No eligible budgeted start; inspect compact routing records'
-  managed_settled=false
-  mapfile -t selected <<< "$selection"
-  run_id="${selected[0]}"; model="${selected[1]}"; effort="${selected[2]:-}"
-  route_dir="$repo_root/artifacts/opencode/runs/$run_id"
-  route_overlay="$(node "$script_dir/route-plan.mjs" claim "$repo_root" "$run_id")" || fail 75 'Start authorization failed'
-  printf 'Routing: run_id=%s model=%s variant=%s decision=%s/decision.json\n' "$run_id" "$model" "${effort:-<base>}" "$route_dir"
-  result=0
-  # Keep errexit inside the execution subshell. Calling a function in an `||`
-  # list would disable it throughout prompt/report preparation as well.
-  set +e
-  run_once
-  result=$?
-  set -e
-  outcome="$(node "$script_dir/route-plan.mjs" finish "$repo_root" "$run_id" "$result")" || fail 75 'Usage settlement failed; reservation retained'
-  managed_settled=true
-  if ((result != 0 && attempt == 0)) && [[ "$outcome" == safe-technical-free-failure ]]; then
-    previous="$run_id"
-    printf 'Routing: safe technical Free failure; checking one authorized funded start.\n'
+run_stage() {
+  previous=''
+  for attempt in 0 1; do
+    selection="$(node "$script_dir/route-plan.mjs" admit "$repo_root" "$allow_xhigh" "$previous" "$stage" "$source_hash")" || fail 75 'No eligible budgeted start; inspect compact routing records'
+    managed_settled=false
+    mapfile -t selected <<< "$selection"
+    run_id="${selected[0]}"; model="${selected[1]}"; effort="${selected[2]:-}"
+    route_dir="$repo_root/artifacts/opencode/runs/$run_id"
+    route_overlay="$(node "$script_dir/route-plan.mjs" claim "$repo_root" "$run_id" "" "$stage" "$source_hash")" || fail 75 'Start authorization failed'
+    if [[ "$stage" == single ]]; then printf 'Routing: run_id=%s model=%s variant=%s decision=%s/decision.json\n' "$run_id" "$model" "${effort:-<base>}" "$route_dir"; fi
+    result=0
+    # Keep errexit inside the execution subshell. Calling a function in an `||`
+    # list would disable it throughout prompt/report preparation as well.
+    set +e
+    run_once
+    result=$?
+    set -e
+    outcome="$(node "$script_dir/route-plan.mjs" finish "$repo_root" "$run_id" "$result")" || fail 75 'Usage settlement failed; reservation retained'
+    managed_settled=true
+    if ((result != 0 && attempt == 0)) && [[ "$outcome" == safe-technical-free-failure ]]; then
+      previous="$run_id"
+      printf 'Routing: safe technical Free failure; checking one authorized funded start.\n'
+      continue
+    fi
+    if [[ "$outcome" == INVALID ]]; then fail 65 "Invalid supervisor result. Inspect $route_dir privately."; fi
+    if [[ "$outcome" == supervisor-changed-workspace ]]; then fail 65 'Supervisor changed workspace or report. Inspect before continuing.'; fi
+    if ((result == 0)); then rm -f -- "$route_dir/events.jsonl" "$route_dir/stderr.log"; fi
+    if [[ "$stage" == single ]]; then
+      if [[ -f "$route_dir/compact" ]]; then printf 'gpt_mode=compact combine acceptance and final response\n'; fi
+      printf 'state=routing_completed attempts=%s exit=%s outcome=%s/outcome.json\n' "$((attempt + 1))" "$result" "$route_dir"
+      exit "$result"
+    fi
+    if ((result != 0)) && [[ ! ( "$stage" == worker && "$result" == 2 && -f "$route_dir/partial" ) ]]; then
+      printf 'state=stopped stage=%s exit=%s outcome=%s/outcome.json\n' "$stage" "$result" "$route_dir" >&2
+      exit "$result"
+    fi
+    return 0
+  done
+}
+
+if [[ -z "$source_hash" ]]; then run_stage; exit 0; fi
+package_dir="$(mktemp -d "$repo_root/artifacts/opencode/package.XXXXXXXX")"
+original_plan="$package_dir/approved.md"
+cp -- "$plan" "$original_plan"
+approved_scope="$(scope_hash)"
+for stage in dispatch worker review repair recheck; do
+  case "$stage" in
+    dispatch|review|recheck) supervisor=true ;;
+    *) supervisor=false ;;
+  esac
+  run_stage
+  check_scope
+  if [[ "$supervisor" == false ]]; then
     continue
   fi
-  if ((result == 0)); then rm -f -- "$route_dir/events.jsonl" "$route_dir/stderr.log"; fi
-  printf 'state=routing_completed attempts=%s exit=%s outcome=%s/outcome.json\n' "$((attempt + 1))" "$result" "$route_dir"
-  exit "$result"
+  advice="$route_dir/result.json"
+  case "$stage/$outcome" in
+    dispatch/READY) ;;
+    review/REPAIR)
+      prior_report="$package_dir/previous.md"
+      cp -- "$report" "$prior_report" ;;
+    review/ACCEPT|recheck/ACCEPT)
+      printf 'state=completed stage=%s summary=%s report=%s\n' "$stage" "$advice" "$report"
+      exit 0 ;;
+    *) fail 3 "state=blocked stage=$stage summary=$advice" ;;
+  esac
 done

@@ -12,7 +12,7 @@ Project-wide Markdown rules come from profile; do not repeat them here. Record a
 
 # Context
 
-- Relevant files/symbols/current behavior.
+- Relevant files/symbols/current behavior, package ownership, dependencies and agreed interfaces.
 - Preserve dirty/staged/untracked user work, if any.
 - Material constraints, risks, baseline failures.
 - Authorized external/Git actions and scope, or `none`; never infer commit/push/deployment.
@@ -21,8 +21,8 @@ Task-local only; no unrelated product requirements.
 
 # Implementation
 
-- [ ] `path/to/file`: concrete change and intended behavior.
-- [ ] `path/to/file`: concrete change and intended behavior.
+- [ ] Bounded package, intended behavior and any required design decision. For simple work supply the goal and constraints only. The supervisor plans the steps.
+- [ ] Dependent package and prerequisite, if applicable.
 
 Actions and methods come from this project's goal/rules, never shared implementation defaults.
 
@@ -32,7 +32,7 @@ Decision-relevant completion events warranting supervisor attention, or `none`. 
 
 # Verification
 
-Meaningful checks only, in order. Executor owns ordinary repair/reruns in the same execution; one focused supervisor review afterward, no automatic test reruns.
+Meaningful checks only, in order. Executor owns ordinary repair/reruns in the same execution; reuse valid results during focused review.
 
 - [ ] Smallest check/test proving changed behavior.
 - [ ] Broader build/test only for scope/risk, never "just in case".

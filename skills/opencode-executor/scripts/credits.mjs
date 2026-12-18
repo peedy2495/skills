@@ -178,6 +178,18 @@ export async function withCredits(root, reference, fn, { fetch: request = global
         // turns a failed request into zero usage or refreshes a model catalog.
         ctx.persist();
       },
+      goHeadroom(phase) {
+        if (!ctx.live || ctx.unavailable || !d.volume.enabled) return null;
+        const held = Object.values(d.state.runs);
+        try {
+          const capacity = checkVolume(d, held, units(() => 0), phase, now());
+          return Math.min(...Object.values(capacity).map(w => w.limit_percent - w.percent -
+            w.held_percent - w.protected_percent - w.rounding_margin_percent));
+        } catch (e) {
+          if (e.code === 'credits_wait' || e.message.startsWith('Go volume budget')) return 0;
+          return null;
+        }
+      },
       check(entry, reservation, phase, without = null, preview = false) {
         const a = d.volume.allowances[entry.model];
         const currentAllowance = a && now() <= Date.parse(`${a.valid_until}T23:59:59.999Z`);

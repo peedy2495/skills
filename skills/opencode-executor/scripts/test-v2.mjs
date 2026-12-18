@@ -30,7 +30,20 @@ if(parts[0]==='fixture/free'&&process.env.V2_TEST_FAILURE){
  const type=process.env.V2_TEST_FAILURE==='quota'?'provider.free-limit':'provider.internal';
  emit({type:'error',error:{type,status:503,message:'PRIVATE_V2_ERROR'}});process.exit(42);
 }
-if(!process.env.V2_TEST_RECOVERY)fs.writeFileSync('.agents/IMPLEMENTATION_REPORT.md',${JSON.stringify(report)});
+if(prompt.startsWith('# OpenCode supervisor')){
+ const dispatch=prompt.includes('# Dispatch'), last=prompt.includes('Final review.');
+ const mode=process.env.SUPERVISION_TEST;
+ if(mode==='mutate')fs.appendFileSync('user.txt','unexpected');
+ const status=dispatch?'READY':mode==='block'?'BLOCKED':mode==='repeat'||mode==='repair'&&!last?'REPAIR':'ACCEPT';
+ emit({type:'text',part:{type:'text',id:'text',messageID:'msg_final',sessionID:'ses_fixture',text:mode==='invalid'?'bad':JSON.stringify({status,summary:dispatch?'Assign fixture work':'Check fixture evidence'})}});
+ emit({type:'step_finish',part:{type:'step-finish',id:'finish',messageID:'msg_final',tokens:{input:10,output:5,reasoning:2,cache:{read:3,write:0}}}});
+ process.exit(0);
+}
+if(process.env.SUPERVISION_TEST==='rules')fs.appendFileSync('AGENTS.md','new constraint');
+if(process.env.SUPERVISION_TEST==='repair')fs.appendFileSync('.agents/PLAN.md','Fixture progress marker');
+const taskDir=process.env.SKILLS_PACKAGE_ID?'.agents/packages/'+process.env.SKILLS_PACKAGE_ID:'.agents';
+const workerStatus=process.env.STOP_PACKAGE===process.env.SKILLS_PACKAGE_ID&&process.env.STOP_PACKAGE?'BLOCKED':{partial:'PARTIAL',blocked:'BLOCKED'}[process.env.SUPERVISION_TEST]||'SUCCESS';
+if(!process.env.V2_TEST_RECOVERY)fs.writeFileSync(taskDir+'/IMPLEMENTATION_REPORT.md',${JSON.stringify(report)}.replace('SUCCESS',workerStatus));
 emit({type:'step_start',part:{type:'step-start',id:'start',messageID:'msg_final'}});
 emit({type:'step_finish',part:{type:'step-finish',id:'finish',messageID:'msg_final',tokens:{input:10,output:5,reasoning:2,cache:{read:3,write:0}},cost:0}});
 if(process.env.V2_TEST_RECOVERY){const text=${JSON.stringify(report)};const split=text.indexOf('# Changed Files');for(const [i,t]of [text.slice(0,split),text.slice(split)].entries())emit({type:'text',part:{type:'text',id:'text'+i,messageID:'msg_final',sessionID:'ses_fixture',text:t}});}
@@ -57,7 +70,7 @@ function fixture(routed=false,version='2.2.2'){
   json(join(root,'.agents/model-catalog.json'),{schema_version:1,revision:'v2-fixture',credit_unit:'microUSD',source:{kind:'opencode-cli',cli_version:version,captured_at:'2026-10-30T00:00:00Z',context_hash:hash.stdout.trim(),metadata_hash:'fixture'},entries:[entry('fixture/free','careful','free'),entry('fixture/go',null,'go')]});
   json(join(root,'.agents/routing-policy.json'),{schema_version:1,enabled:true,minimum_score:1,default_go:[{model:'fixture/go',variant:null}],specialists:[],allow_provisional:false,auto_fallback:true,reserve_multiplier:1});
   const cap={tokens:10000,credits:10000};json(join(root,'.agents/budget.json'),{schema_version:1,period:'fixture',credit_unit:'microUSD',enforcement:'estimated',project:cap,per_run:cap,phases:Object.fromEntries(['implementation','fallback','repair','validation','specialist'].map(k=>[k,cap])),reserves:{repair:{tokens:100,credits:100},validation:{tokens:100,credits:100}}});
-  json(join(root,'.agents/executor-task.json'),{schema_version:1,task_id:'v2-fixture',operations:['implementation'],complexity:1,risk:1,validation:3,context_tokens:100,output_tokens:100,estimated_tokens:{input:20,output:20,cache_read:0,cache_write:0},phase:'implementation'});
+  json(join(root,'.agents/executor-task.json'),{schema_version:1,task_id:'v2-fixture',supervision:false,operations:['implementation'],complexity:1,risk:1,validation:3,context_tokens:100,output_tokens:100,estimated_tokens:{input:20,output:20,cache_read:0,cache_write:0},phase:'implementation'});
  }
  return{root,env,run(extra=[],overrides={}){return spawnSync('bash',[join(scripts,'execute-plan.sh'),'--project',root,...extra],{cwd:base,env:{...env,...overrides},encoding:'utf8'});},calls(){try{return readFileSync(join(root,'calls.jsonl'),'utf8').trim().split('\n').map(JSON.parse);}catch{return[];}}};
 }
@@ -234,4 +247,145 @@ test('V2 source/runtime mismatch and invalid inline config block before a routed
  assert.equal(readFileSync(join(g.root,'.agents/IMPLEMENTATION_REPORT.md'),'utf8'),'existing report\n');
  assert.equal(readdirSync(g.root).includes('calls.jsonl'),false);
  assert.equal(existsSync(join(f.root,'artifacts/opencode/budget/state.json')),false);assert.equal(existsSync(join(g.root,'artifacts/opencode/budget/state.json')),false);
+});
+
+function supervised() {
+  const f = fixture(true);
+  const edit = (name, fn) => {
+    const file = join(f.root, '.agents', name + '.json'), data = JSON.parse(readFileSync(file));
+    fn(data); json(file, data);
+  };
+  const model = 'opencode-go/glm-5.3';
+  edit('model-catalog', c => { c.entries[1].model = model; });
+  edit('routing-policy', p => { p.default_go[0].model = model; });
+  edit('executor-task', t => {
+    const estimate = input => ({ context_tokens: 300, output_tokens: 100,
+      estimated_tokens: { ...t.estimated_tokens, input } });
+    t.supervision = { dispatch: estimate(30), review: estimate(40), repair: estimate(50) };
+  });
+  return { ...f, edit, runs: () => Object.values(JSON.parse(readFileSync(join(f.root,'artifacts/opencode/budget/state.json'))).runs) };
+}
+
+test('supervised package routes isolated roles, keeps the original plan, budgets one repair and recheck', () => {
+  const f = supervised();
+  const check = f.run(['--check']);
+  assert.equal(check.status, 0, check.stderr); assert.equal(f.calls().length, 0);
+  assert(!existsSync(join(f.root,'artifacts')));
+  const result = f.run([], { SUPERVISION_TEST: 'repair' });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const calls = f.calls(), runs = f.runs();
+  assert.deepEqual(runs.map(r => r.decision.stage), ['dispatch','worker','review','repair','recheck']);
+  assert.deepEqual(runs.map(r => r.decision.phase), ['implementation','implementation','validation','repair','validation']);
+  assert.deepEqual(runs.map(r => r.decision.reservation.tokens), [50,40,60,70,60]);
+  assert.equal(new Set(runs.map(r => r.decision.task_id)).size, 5);
+  assert(runs.every(r => r.state === 'finished' && r.outcome.usage.tokens === 20));
+  assert.deepEqual(calls.map(c => c.model), ['opencode-go/glm-5.3','fixture/free','opencode-go/glm-5.3','fixture/free','opencode-go/glm-5.3']);
+  for (const [i,c] of calls.entries()) {
+    assert(c.overlay.policies.some(p => p.resource === 'subagent:*' && p.effect === 'deny'));
+    assert.equal(c.prompt.includes('# Implementation report format'), i % 2 === 1);
+    assert.equal(c.prompt.includes('# OpenCode supervisor'), i % 2 === 0);
+    assert.equal(c.prompt.split('Preserve fixture data.').length, 2);
+    assert(!c.prompt.includes('Fixture progress marker'));
+  }
+  assert.match(calls[1].prompt, /Assign fixture work/);
+  assert.match(calls[2].prompt, /Native fixture passed/);
+  assert.match(calls[3].prompt, /Check fixture evidence/);
+  assert.equal(calls[0].prompt.split('# Task plan')[0], calls[2].prompt.split('# Task plan')[0]);
+  assert.doesNotMatch(result.stdout, /Assign fixture work|Native fixture passed|Check fixture evidence/);
+  assert.match(result.stdout, /state=completed stage=recheck/);
+  assert.notEqual(f.run().status, 0); assert.equal(f.calls().length, 5);
+});
+
+test('supervision stops on bad decisions, mutation, second repair or unavailable repair budget', () => {
+  for (const [mode, count] of [['invalid',1],['mutate',1],['rules',2],['block',3],['partial',3],['blocked',2],['repeat',5],['repair',3]]) {
+    const f = supervised();
+    if (mode === 'repair') f.edit('budget', b => { b.phases.repair.tokens = 0; });
+    const result = f.run([], { SUPERVISION_TEST: mode });
+    assert.notEqual(result.status, 0, mode);
+    assert.equal(f.calls().length, count, mode + result.stderr);
+    assert(!result.stdout.includes('state=completed'));
+    assert(f.runs().every(r => r.state === 'finished'));
+  }
+});
+
+test('supervision preflight rejects malformed estimates and project exclusions before execution', () => {
+  const f = supervised();
+  f.edit('routing-policy', p => { p.default_go = []; });
+  assert.notEqual(f.run(['--check']).status, 0);
+  f.edit('executor-task', t => { t.supervision.repair = { invalid: true }; });
+  assert.match(f.run(['--check']).stderr, /schema/);
+  assert.equal(f.calls().length, 0);
+});
+
+test('supervision accepts normal work in three stages and stays bound through safe worker fallback', () => {
+  for (const fallback of [false, true]) {
+    const f = supervised();
+    const result = f.run([], fallback ? { V2_TEST_FAILURE: 'technical' } : {});
+    assert.equal(result.status, 0, result.stderr);
+    const runs = f.runs();
+    assert.deepEqual(runs.map(r => r.decision.stage), fallback ? ['dispatch','worker','worker','review'] : ['dispatch','worker','review']);
+    assert.equal(runs.at(-1).decision.predecessor, runs.at(-2).decision.run_id);
+    assert.equal(runs.at(-1).outcome.verdict, 'ACCEPT');
+    assert.match(result.stdout, /state=completed stage=review/);
+    const skipped = spawnSync(process.execPath, [join(scripts,'route-plan.mjs'),'admit',f.root,'false','','repair'], {env:f.env,encoding:'utf8'});
+    assert.notEqual(skipped.status, 0);
+    assert.match(skipped.stderr, /supervisor authorization/);
+  }
+});
+
+test('batch orders dependencies, uses default C on old tasks, preserves root state and stops on blockers or cycles', () => {
+  for (const scenario of ['cycle','blocked','success']) {
+    const f = supervised(), dir = join(f.root,'.agents');
+    const packages = [{id:'two',after:['one']},{id:'one',after:scenario==='cycle'?['two']:[]}];
+    json(join(dir,'executor-batch.json'), { schema_version:1, packages });
+    for (const {id} of packages) {
+      const path = join(dir,'packages',id); mkdirSync(path,{recursive:true});
+      const t = JSON.parse(readFileSync(join(dir,'executor-task.json')));
+      delete t.supervision; t.task_id=id;
+      json(join(path,'executor-task.json'),t);
+      writeFileSync(join(path,'PLAN.md'),'# Goal\nReady: package '+id+'\n');
+    }
+    const check = f.run(['--batch','--check']);
+    assert.equal(check.status === 0, scenario !== 'cycle',check.stderr);
+    assert.equal(f.calls().length,0);
+    if (scenario==='cycle') continue;
+    const result = f.run(['--batch'],scenario==='blocked'?{STOP_PACKAGE:'one'}:{});
+    assert.equal(result.status===0,scenario==='success',result.stderr);
+    assert.equal(readFileSync(join(dir,'IMPLEMENTATION_REPORT.md'),'utf8'),'existing report\n');
+    assert(!existsSync(join(f.root,'artifacts/opencode/workspace.lock')));
+    const calls=f.calls();
+    assert.equal(calls.length,scenario==='blocked'?2:6);
+    assert.match(calls[0].prompt,/Ready: package one/);
+    assert.match(calls[1].prompt,/packages\/one\/IMPLEMENTATION_REPORT.md/);
+    if(scenario==='success'){
+      assert.match(calls[3].prompt,/Ready: package two/);
+      assert.deepEqual(JSON.parse(result.stdout).packages.map(p=>p.id),['one','two']);
+    }
+  }
+});
+
+test('only attributed, comparable GPT evidence changes default C, with scope and explicit overrides preserved', async () => {
+  const {record,hostMode} = await import('./workflow-usage.mjs');
+  const f = supervised();
+  const execute = (id, supervision, model='gpt-test') => {
+    f.edit('executor-task', t => { t.task_id = id; t.host = {model,effort:'high'}; t.supervision = supervision; });
+    const result = f.run();
+    assert.equal(result.status,0,result.stderr);
+    return f.runs().at(-1).decision;
+  };
+  const b = execute('direct',false);
+  const c = execute('default',undefined);
+  assert.equal(c.stage,'review');
+  const evidence = {run_id:b.run_id,usage_id:'fixture-one',tokens:100,accepted:true};
+  const first = await record(f.root,evidence);
+  assert.equal(first.difference_B_minus_C,null);
+  await assert.rejects(record(f.root,evidence));
+  const stats = await record(f.root,{...evidence,run_id:c.run_id,usage_id:'fixture-two',tokens:150});
+  assert.equal(stats.difference_B_minus_C,-50);
+  assert.equal(execute('automatic',undefined).stage,undefined);
+  assert.equal(execute('forced',{}).stage,'review');
+  assert.equal(execute('different',undefined,'gpt-other').stage,'review');
+  const sample = {status:'ok',buckets:[{id:'codex',primary:{remaining_percent:9,resets_at:'2026-01-02T00:00:00Z'}}]};
+  assert.equal(hostMode(sample,Date.parse('2026-01-01')),'compact');
+  assert.equal(hostMode(sample,Date.parse('2026-01-03')),'unknown');
 });

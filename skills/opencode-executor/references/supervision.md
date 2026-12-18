@@ -1,13 +1,13 @@
 # Local contract: event-driven supervision
 
-Governs the supervisor, not executor. The canonical [agent coordination contract](../../../references/agent-coordination.md) owns project discovery, independent packages, wake-up conditions, compact reports and event deduplication. Existing authorization persists. This reference adds only executor-specific transport and recovery.
+Governs the supervisor, not executor. The canonical [agent coordination contract](../../../references/agent-coordination.md) owns project discovery, independent packages, wake-up conditions, compact reports and event deduplication. Existing authorization persists. Use the same runner command for a [supervised package](routing-task.md). It serializes separate model calls. Neither role starts another agent. The [supervisor contract](supervisor-contract.md) applies only to assignment and review. The host waits for a final result or a concrete blocker.
+
+Dispatch develops the detailed plan within supplied boundaries and returns READY with a concise assignment. Workers receive only the advice needed for their stage. Review checks the original plan, worker report and relevant local changes. ACCEPT requires worker SUCCESS. PARTIAL without blockers or deviations can be reviewed for repair only. A first REPAIR permits one targeted correction without repeating delivery. Recheck must accept or stop. BLOCKED, safety or permission decisions, invalid output, CLI failure outside safe fallback or changed constraints stop the package. Never treat a worker report alone as package success. Use the runner’s final summary path or failure evidence. Send the final outcome or required decision with relevant diff references to GPT.
 
 V2 runner uses native standalone event subscription/session wait/reconciliation; supervisor waits for the existing process, not a second API/AI loop. Session ID is diagnostic correlation, never permission to resume/replay. Runtime troubleshooting only: [opencode-v2.md](opencode-v2.md).
 
-Example: `phase=verification state=completed checks=3 failed=0`. Reuse unchanged files/valid results per [context policy](../../../references/context.md).
-
-Configured router owns safe technical Free-to-funded fallback, returning one final outcome/bounded audit. Codex neither selects models nor refreshes catalog. Unsafe/unknown/terminal failures need domain evaluation, never unchanged retry.
+Configured router owns safe technical Free-to-funded fallback, returning one final outcome/bounded audit. Neither planner nor supervisor overrides model selection or refreshes the catalog during execution. Unsafe/unknown/terminal failures need domain evaluation, never unchanged retry.
 
 `state=waiting_for_credits` is a pending start. With reset waiting enabled, keep authorized task active; await existing runner via host tools, resuming on completion/new concrete blocker without asking user to resubmit. No repeated AI checks/API polling during timer. At predicted reset router refreshes all windows, rechecks eligibility/budgets/unchanged inputs/execution state; later resets may require further waiting. Monetary caps/missing evidence/unknown side effects need triage. In-flight quota failure: inspect delta/report/side effects, plan safe remaining work with new task ID; never blind restart. Host/session lifetime bounds continuation. Configure in [credits.md](credits.md); inspect [credit-wait.md](credit-wait.md) for wait/recovery details only when needed.
 
-Apply the skill's Definition of Done once at completion.
+For a single worker the host checks the compact report, changed paths and relevant diff against acceptance once. Triage PARTIAL, BLOCKED or invalid reports. Recovery cannot override a written report or failed CLI.

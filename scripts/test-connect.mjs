@@ -1,13 +1,13 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import { cpSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 
 const source = fileURLToPath(new URL('..', import.meta.url));
-const base = mkdtempSync(join(tmpdir(), 'skills-connect-test-'));
+const scratch = join(source, 'artifacts/opencode/tmp'); mkdirSync(scratch, { recursive: true });
+const base = mkdtempSync(join(scratch, 'skills-connect-test-'));
 after(() => rmSync(base, { recursive: true, force: true }));
 const library = join(base, 'skills'), bin = join(base, 'bin');
 mkdirSync(join(library, 'scripts'), { recursive: true }); mkdirSync(bin);
@@ -34,6 +34,9 @@ default: process.exit(99);
 `, { mode: 0o755 });
 const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith('OPENCODE_') && !key.startsWith('CODEX_')));
 Object.assign(env, { PATH: `${bin}:${process.env.PATH}`, XDG_CONFIG_HOME: join(base, 'config'), SKILLS_STATE_DIR: join(library, 'artifacts/isolated-shared-state'), CONNECT_TEST_CALLS: calls });
+// A noexec mount must never let PATH fall through to a real installation.
+assert.equal(spawnSync(join(bin, 'opencode'), ['--version'], { env, encoding: 'utf8' }).status, 0);
+rmSync(calls);
 let serial = 0;
 function fixture() {
   const root = join(base, `consumer ${serial++}`); mkdirSync(root);

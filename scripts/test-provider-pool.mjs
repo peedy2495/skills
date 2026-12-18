@@ -7,7 +7,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { configureConsumer } from './configure-consumer.mjs';
 import { consumerConfiguration } from '../skills/opencode-executor/scripts/consumer-config.mjs';
 import { axes, phases, digest, configuration, taskClass } from '../skills/opencode-executor/scripts/routing-schema.mjs';
-import { contextHash, admit, claim, finish, select } from '../skills/opencode-executor/scripts/route-plan.mjs';
+import { contextHash, admit, claim, finish, select, forStage } from '../skills/opencode-executor/scripts/route-plan.mjs';
 import { withCredits, normalizeUsage } from '../skills/opencode-executor/scripts/credits.mjs';
 import { readState, checkBudget } from '../skills/opencode-executor/scripts/budget.mjs';
 import { documentedAllowances } from '../skills/opencode-executor/scripts/go-allowances.mjs';
@@ -52,7 +52,7 @@ async function fixture(entries = [entry('opencode-go/fixture', 'go')]) {
   writeFileSync(join(project, 'AGENTS.md'), '# Project-owned constraints\n');
   writeFileSync(join(project, '.agents/PLAN.md'), '# Goal\nReady: fixture task.\n# Relevant Instructions\nnone\n');
   put(join(project, '.agents/executor.json'), { instructions: ['AGENTS.md'] });
-  put(join(project, '.agents/executor-task.json'), { schema_version: 1, task_id: 'same-name-different-project', operations: ['implementation'], complexity: 1, risk: 1, validation: 3,
+  put(join(project, '.agents/executor-task.json'), { schema_version: 1, task_id: 'same-name-different-project', supervision: false, operations: ['implementation'], complexity: 1, risk: 1, validation: 3,
     context_tokens: 100, output_tokens: 100, estimated_tokens: { input: 100, output: 100, cache_read: 0, cache_write: 0 }, phase: 'implementation' });
  }
  const config = JSON.parse(readFileSync(join(shared, 'consumer.json'))); config.reserve_multiplier = 1; put(join(shared, 'consumer.json'), config);
@@ -64,11 +64,14 @@ async function fixture(entries = [entry('opencode-go/fixture', 'go')]) {
 test('all projects inherit one pool and automatic model selection; local files can only restrict it', async () => {
  const f = await fixture([entry('fixture/free', 'free'), entry('opencode-go/fixture', 'go')]);
  const [a, b] = f.projects, first = configuration(a), second = configuration(b);
+ assert.equal(first.p.allow_provisional, true);
+ put(join(a, '.agents/routing-policy.json'), { schema_version: 1, allow_provisional: false });
+ assert.equal(configuration(a).p.allow_provisional, false); rmSync(join(a, '.agents/routing-policy.json'));
  assert.equal(first.p.credits, f.file); assert.equal(second.p.credits, f.file);
  assert.equal(first.b.enforcement, 'provider-only'); assert.equal(second.b.enforcement, 'provider-only');
  assert.equal(first.p.auto_fallback, true); assert.equal(first.p.allowed_combinations.length, 2);
  assert(!existsSync(join(a, '.agents/routing-policy.json')) && !existsSync(join(b, '.agents/budget.json')));
- for (const override of [{ enabled: false }, { credits: 'copied/credits.json' }, { minimum_score: 0 }, { reserve_multiplier: 0.5 }, { allow_provisional: true }, { allowed_combinations: [{ model: 'another/paid', variant: null }] }]) {
+ for (const override of [{ enabled: false }, { credits: 'copied/credits.json' }, { minimum_score: 0 }, { reserve_multiplier: 0.5 }, { allow_provisional: 'true' }, { allowed_combinations: [{ model: 'another/paid', variant: null }] }]) {
   put(join(a, '.agents/routing-policy.json'), { schema_version: 1, ...override }); assert.throws(() => configuration(a));
  }
  put(join(a, '.agents/routing-policy.json'), { schema_version: 1, minimum_score: 2, auto_fallback: false, allowed_combinations: [{ model: 'fixture/free', variant: null }] });
@@ -102,7 +105,7 @@ test('a large local budget or a different local period never increases the provi
 test('shared Free-to-funded execution settles Go and approved paid fallback without a local budget or new project allowance', async () => {
  for (const target of [entry('opencode-go/fixture', 'go'), entry('opencode/muse-fixture', 'paid')]) {
  const f = await fixture([entry('fixture/free', 'free'), target]), root = f.projects[0];
- const first = await admit(root, false, null, funding(0)); assert.equal(first.billing, 'free'); await claim(root, first.run_id, funding(0));
+ const first = await admit(root, false, null, funding(95)); assert.equal(first.billing, 'free'); await claim(root, first.run_id, funding(0));
  const report = '# Status\nBLOCKED\n', directory = id => join(root, 'artifacts/opencode/runs', id);
  mkdirSync(directory(first.run_id), { recursive: true }); writeFileSync(join(root, '.agents/IMPLEMENTATION_REPORT.md'), report); writeFileSync(join(directory(first.run_id), 'placeholder.md'), report);
  writeFileSync(join(directory(first.run_id), 'events.jsonl'), JSON.stringify({ type: 'error', error: { name: 'APIError', data: { statusCode: 503, isRetryable: true } } }) + '\n');
@@ -176,13 +179,13 @@ test('approved emergency families start with unknown scores, keep Free first, an
  assert.throws(() => select(configuration(root), { runs: {}, tasks: {} }, false), /No sufficiently/);
 });
 
-test('approved Free is selected before assessed Go; assessed Free wins within the Free pool', async () => {
+test('unrated emergency Free does not displace assessed Go; offline preview can select assessed Free', async () => {
  const go = entry('opencode-go/fixture', 'go'), free = entry('opencode/deepseek-fixture-free', 'free');
  for (const a of Object.values(free.assessment)) Object.assign(a, { score: null, basis: 'unknown' });
  const f = await fixture([go]); f.catalog.unassessed = [free];
  const file = globalCatalogPath(); put(file, f.catalog);
  const cfg = configuration(f.projects[0]), state = { runs: {}, tasks: {} };
- assert.equal(select(cfg, state, false, false, null, true).entry.model, free.model);
+ assert.equal(select(cfg, state, false, false, null, true).entry.model, go.model);
  const assessedFree = entry('fixture/assessed-free', 'free');
  f.catalog.entries.push(assessedFree); put(file, f.catalog);
  assert.equal(select(configuration(f.projects[0]), state, false, false, null, true).entry.model, assessedFree.model);
@@ -343,4 +346,67 @@ test('legacy root configuration blocks fresh setup and routing without resetting
  await assert.rejects(configureConsumer(), /Legacy root configuration/);
  assert.deepEqual(readFileSync(join(installation, 'credits.json')), ledger);
  assert(!existsSync(f.file)); assert(!existsSync(join(f.shared, 'consumer.json')));
+});
+
+test('unassessed Go supervisors remain role-specific and respect local restrictions, estimates and funding', async () => {
+ for (const id of ['opencode-go/kimi-k3.1-pro', 'opencode-go/glm-5.3']) {
+  const f = await fixture([entry('fixture/free', 'free')]), root = f.projects[0];
+  const model = entry(id, 'go');
+  for (const a of Object.values(model.assessment)) Object.assign(a, { score: null, basis: 'unknown' });
+  f.catalog.unassessed = [model]; put(globalCatalogPath(), f.catalog);
+  const path = join(root,'.agents/executor-task.json'), task = JSON.parse(readFileSync(path));
+  const estimate = { context_tokens: 100, output_tokens: 100, estimated_tokens: task.estimated_tokens };
+  task.supervision = { dispatch: estimate, review: estimate, repair: estimate }; put(path, task);
+  const policy = join(root,'.agents/routing-policy.json');
+  put(policy, { schema_version: 1, emergency_families: [] });
+  const cfg = configuration(root), preview = (cfg, stage) => select(forStage(cfg, stage), { runs: {} }, false, false, null, true);
+  assert.equal(preview(cfg,'worker').entry.billing, 'free');
+  assert.equal(preview(cfg,'review').entry.model, id);
+  assert.throws(() => select(forStage(cfg,'worker'), { runs: {} }, false, true, null, true));
+  assert.throws(() => forStage(cfg,'review','changed'));
+  put(policy, { schema_version: 1, default_go: [] });
+  await assert.rejects(admit(root, false, null, { ...funding(0), stage: 'dispatch' }));
+  rmSync(policy);
+  model.assessment.tool_use = { score: 0, basis: 'observed', evidence: 'Fixture rejection' };
+  put(globalCatalogPath(), f.catalog);
+  await assert.rejects(admit(root, false, null, { ...funding(0), stage: 'dispatch' }));
+  model.assessment.tool_use = { score: null, basis: 'unknown', evidence: 'Fixture' };
+  put(globalCatalogPath(), f.catalog);
+  const low = await admit(f.projects[1], false, null, funding(100)); assert.equal(low.billing, 'free');
+  const d = await admit(root, false, null, { ...funding(0), stage: 'dispatch' });
+  assert.equal(d.eligibility.qualification, 'user-approved-supervisor');
+  assert.equal(d.model, id);
+  await assert.rejects(claim(root, d.run_id, { ...funding(0), stage: 'review' }));
+  await claim(root, d.run_id, { ...funding(0), stage: 'dispatch' });
+ }
+});
+
+test('C defaults to inherited per-stage estimates. Fresh tightest window gates qualified Free for both roles', async () => {
+ const f = await fixture([entry('fixture/free','free'), entry('opencode-go/glm-5.3','go')]);
+ const root = f.projects[0], file = join(root,'.agents/executor-task.json'), task = JSON.parse(readFileSync(file));
+ delete task.supervision; put(file, task);
+ const cfg = configuration(root);
+ for (const stage of ['dispatch','worker','review','repair','recheck']) {
+   const role = forStage(cfg, stage);
+   assert.deepEqual(role.t.estimated_tokens, task.estimated_tokens);
+   for (const [percent, expected] of [[0,'go'], [89,'go'], [90,'free']]) {
+     const data = usage(0); data.usage.weekly.percent = percent;
+     await withCredits(root, f.file, async shared => {
+       await shared.refresh();
+       const choice = select(role,{runs:{}},false,false,shared);
+       assert.equal(choice.entry.billing,expected,stage);
+       assert.equal(choice.go_headroom, 99 - percent);
+     }, {fetch: async () => ({ok:true,text:async()=>JSON.stringify(data)})});
+   }
+ }
+});
+
+test('comparable Go costs favor stronger task fit per credit, preserving exact local restrictions', async () => {
+ const weak = entry('opencode-go/weak','go'), strong = entry('opencode-go/strong','go');
+ weak.assessment.implementation.score = 1;
+ for (const k of Object.keys(strong.rates)) strong.rates[k] *= 1.4;
+ const f = await fixture([weak,strong]), cfg = configuration(f.projects[0]);
+ assert.equal(select(cfg,{runs:{}},false,false,null,true).entry.model,strong.model);
+ cfg.p.default_go = [{model:weak.model,variant:null}];
+ assert.equal(select(cfg,{runs:{}},false,false,null,true).entry.model,weak.model);
 });

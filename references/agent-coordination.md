@@ -46,9 +46,11 @@ configures a notification bridge or sends a callback.
 Use a few packages when expected benefit exceeds context, merge and coordination
 cost. Specify scope, file ownership, shared interfaces, acceptance checks and
 authorization boundaries before parallel work. Respect dependencies; shared-file
-work needs serialization or host-managed isolation. The supervisor owns integration
-and final verification. Executors fix routine errors locally and report meaningful
-deltas; do not create review agents or repeat passing checks without a reason.
+work needs serialization or host-managed isolation. The supervisor assigns work
+within those boundaries, tracks decision events,
+reviews relevant changes against acceptance and owns integration and verification.
+Workers implement, test, document and repair ordinary failures locally. Reuse
+valid checks. Avoid duplicating the supervisor's review.
 
 ## Wake on decisions, not activity
 
@@ -88,6 +90,12 @@ blockers and references to detailed logs. Questions state the exact decision and
 blocked step; failures give the cause and attempted repairs. Send bounded new
 error excerpts, not transcripts. Reuse unchanged constraints and valid evidence
 according to the [context policy](context.md).
+
+Keep worker events with the supervisor. Send the GPT acceptance step one compact outcome with
+acceptance evidence, remaining risks and only decision-relevant diff hunks or
+references. Escalate unresolved hard failures after safe repair attempts.
+Surface unexpected architecture, scope, safety or authorization decisions
+immediately to the responsible decision-maker. Skip routine GPT re-review.
 
 ### Separate delivery from processing
 
