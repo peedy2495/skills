@@ -22,6 +22,8 @@ supervisor=false
 original_plan="$plan"
 
 fail() { printf 'Executor: %s\n' "$2" >&2; exit "$1"; }
+# Only CLI children inherit the marker. The parent still owns stages and retries.
+[[ -z "${SKILLS_EXECUTOR_ACTIVE:-}" ]] || fail 65 'Nested executor invocation denied.'
 usage() {
   printf '%s\n' 'Usage: execute-plan.sh [--batch] [--check] [--project path] [--model provider/model] [--effort minimal|low|medium|high|xhigh] [--allow-xhigh]' \
     'Runs the detailed .agents/PLAN.md with the consumer profile or explicit model/effort.' \
@@ -260,13 +262,13 @@ if [[ "$runtime_major" == 2 ]]; then
   selection="$model"; if [[ -n "$effort" ]]; then selection+="#$effort"; fi
   # Native V2 CLI leases an authenticated private server, consumes session events,
   # waits/reconciles completion, and accepts the exact handoff on stdin (not argv).
-  OPENCODE_CONFIG_CONTENT="$route_overlay" OPENCODE_CONFIG_PROJECT_DISABLE=1 OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --standalone --agent build --model "$selection" --title Executor --format json <"$prompt_file" >"$events_file" 2>"$stderr_file" || status=$?
+  SKILLS_EXECUTOR_ACTIVE=1 OPENCODE_CONFIG_CONTENT="$route_overlay" OPENCODE_CONFIG_PROJECT_DISABLE=1 OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_MODELS_FETCH=1 opencode run --standalone --agent build --model "$selection" --title Executor --format json <"$prompt_file" >"$events_file" 2>"$stderr_file" || status=$?
 elif [[ "$mode" == routed ]]; then
   prompt="$(cat "$prompt_file")"
-  OPENCODE_CONFIG_CONTENT="$route_overlay" OPENCODE_DISABLE_PROJECT_CONFIG=1 opencode run --agent build --model "$model" "${variant_args[@]}" --format json "$prompt" </dev/null >"$events_file" 2>"$stderr_file" || status=$?
+  SKILLS_EXECUTOR_ACTIVE=1 OPENCODE_CONFIG_CONTENT="$route_overlay" OPENCODE_DISABLE_PROJECT_CONFIG=1 opencode run --agent build --model "$model" "${variant_args[@]}" --format json "$prompt" </dev/null >"$events_file" 2>"$stderr_file" || status=$?
 else
   prompt="$(cat "$prompt_file")"
-  OPENCODE_DISABLE_PROJECT_CONFIG=1 opencode run --agent build --model "$model" "${variant_args[@]}" --format json "$prompt" </dev/null >"$events_file" 2>"$stderr_file" || status=$?
+  SKILLS_EXECUTOR_ACTIVE=1 OPENCODE_DISABLE_PROJECT_CONFIG=1 opencode run --agent build --model "$model" "${variant_args[@]}" --format json "$prompt" </dev/null >"$events_file" 2>"$stderr_file" || status=$?
 fi
 if [[ "$stage" == single ]]; then printf '\nExecutor CLI exit: %s. Report: %s\n' "$status" "$report"; fi
 if ((status != 0)); then

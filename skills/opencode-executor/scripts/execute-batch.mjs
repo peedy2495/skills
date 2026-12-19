@@ -28,6 +28,7 @@ const runner = fileURLToPath(new URL('execute-plan.sh', import.meta.url));
 const manifest = '.agents/executor-batch.json';
 let lease;
 try {
+  assert(!process.env.SKILLS_EXECUTOR_ACTIVE, 'Nested executor invocation denied.');
   assert(!process.env.SKILLS_PACKAGE_ID && ['true','false'].includes(check) && ['true','false'].includes(xhigh), 'Invalid batch invocation');
   const data = json(root, manifest);
   object(data, ['schema_version','packages']);

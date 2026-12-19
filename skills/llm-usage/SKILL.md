@@ -5,14 +5,10 @@ description: Refresh shared Codex and OpenCode account observations before a wor
 
 # Available LLM quotas
 
-All consumers use the [shared configuration/pool](../../references/provider-pool.md). Before a direct work package, or for an explicit refresh, run from consumer root:
+From a linked project root run `node skills/scripts/provider-status.mjs --refresh`. Otherwise use the absolute [script path](../../scripts/provider-status.mjs) without setup or catalog discovery. Reuse across tool calls in the same direct package unless asked to refresh. Missing telemetry does not block direct host work.
 
-```sh
-node skills/scripts/provider-status.mjs --refresh
-```
+The runner refreshes both providers at delegated admission/start. Never duplicate or bypass these checks. Cached status omits `--refresh` and cannot authorize starts. No model calls, credential inspection/copying, login, purchases or account changes. Missing APIs/authentication/schema mean unavailable. Never ask for balances or invent zero.
 
-Delegated work refreshes both observations automatically at admission/start; do not duplicate those requests. Cached status omits `--refresh` and never authorizes a start. No model calls, credential inspection/copying, login, purchases or account-setting changes. Missing APIs/authentication/schema return unavailable, never a manual balance question or invented zero.
-
-Keep provider accounts/units separate. Report dated source, returned windows and directly reported balances only. Provider usage already includes other projects/clients; shared reservations conservatively protect managed pending work. Projects receive no additional balance. Unknown/stale data stays unknown; statistics/prices imply no remaining allowance.
+Keep accounts and units separate. Report only dated sources, returned windows and reported balances. Usage includes other projects and clients. The [shared pool](../../references/provider-pool.md) reserves pending work without extra project balances. Unknown or stale stays unknown. Never infer remaining allowance from statistics or prices.
 
 Load adapters only for setup/failure: [Codex](references/codex.md), [OpenCode](references/opencode.md). [OpenAI API organization](references/api-organization.md) is a separate account, only when explicitly requested. These observations grant no extra spending and never replace atomic admission/claim checks. Codex host requests are outside this runner's reservation control; provider-reported account limits remain authoritative.

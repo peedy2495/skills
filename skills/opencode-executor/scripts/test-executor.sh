@@ -22,6 +22,7 @@ cat > "$fixture/bin/opencode" <<'MOCK'
 #!/usr/bin/env bash
 set -euo pipefail
 if [[ "${1:-}" == --version ]]; then printf '%s\n' "${EXECUTOR_TEST_CLI_VERSION:-1.18.31}"; exit 0; fi
+[[ "${SKILLS_EXECUTOR_ACTIVE:-}" == 1 ]] || exit 99
 [[ "${TMPDIR:-}" == "$PWD/artifacts/opencode/tmp" && -d "$TMPDIR" ]] || exit 98
 printf '%s\0' "$PWD" "${OPENCODE_DISABLE_PROJECT_CONFIG:-}" "$@" >> "$EXECUTOR_TEST_CAPTURE"
 case "${EXECUTOR_TEST_REPORT:-SUCCESS}" in
@@ -83,6 +84,17 @@ expect_exit() {
   fi
 }
 expect_exit 0 "$bash_bin" "$runner" --project "$repo" --help
+# Reject nested work before loading inputs, probing the CLI or taking a lease.
+printf 'Existing evidence\n' > "$repo/.agents/IMPLEMENTATION_REPORT.md"
+for option in --check --batch; do
+  expect_exit 65 env SKILLS_EXECUTOR_ACTIVE=1 "$bash_bin" "$runner" --project "$repo" "$option"
+  grep -q 'Nested executor invocation denied' "$fixture/output"
+done
+expect_exit 75 env SKILLS_EXECUTOR_ACTIVE=1 node "$script_dir/execute-batch.mjs" "$repo" false false
+grep -q 'Nested executor invocation denied' "$fixture/output"
+[[ "$(cat "$repo/.agents/IMPLEMENTATION_REPORT.md")" == 'Existing evidence' ]]
+[[ ! -e "$EXECUTOR_TEST_CAPTURE" && ! -d "$repo/artifacts" ]]
+rm "$repo/.agents/IMPLEMENTATION_REPORT.md"
 # Root PLAN.md alone is deliberately not sufficient.
 printf '# Goal\nReady: obsolete root fixture.\n' > "$repo/PLAN.md"
 expect_exit 66 "$bash_bin" "$runner" --project "$repo" --check

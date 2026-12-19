@@ -13,10 +13,10 @@ Select the smallest relevant project files/instructions. Reuse unchanged applica
 
 Load one conditional route:
 
-- Missing/broken integration: [setup](README.md#connect-a-project); first connection records OpenCode catalog metadata and project coding-tool discovery once, without inference.
+- Skip setup for direct work. [Connect or repair](README.md#connect-a-project) executor integration only as needed. First connection records catalog and tool metadata once without inference.
 - External job coordination: [agent coordination](references/agent-coordination.md); reuse the ignored project discovery, prefer native events and split only independent work packages. No repeated discovery or status polling.
 - Substantial authorized delegation uses the [executor](skills/opencode-executor/SKILL.md). Default to supervised execution (C) for managed packages. Keep worker details local.
-- Before a direct work package or on quota requests: [usage](skills/llm-usage/SKILL.md). Delegated starts refresh shared provider observations in the runner; do not query twice. No manual quota maintenance.
+- Refresh [usage](skills/llm-usage/SKILL.md) once before direct work per package or on explicit request. The runner handles delegated starts. No duplicate queries or manual quota maintenance.
 - Explicit model catalog update: [catalog maintenance](skills/opencode-executor/references/catalog-update.md); capture inventory, then research missing assessments. Reuse valid ratings; metadata-only capture requires that scope.
 
 Implementation methods, domain skills and check commands come exclusively from the consumer. Keep setup, account and routing administration out of execution prompts. Report outcomes/check evidence/limits briefly; no guaranteed cache hits, measured savings or extra spending implied.

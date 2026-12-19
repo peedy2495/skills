@@ -20,6 +20,7 @@ writeFileSync(join(bin,'opencode'),`#!/usr/bin/env node
 const fs=require('node:fs');const args=process.argv.slice(2);
 if(args[0]==='--version'){fs.writeSync(1,(process.env.V2_TEST_VERSION||'opencode v2.2.2')+'\\n');process.exit(0);}
 if(args[0]!=='run'){console.error('No model discovery authorized during execution');process.exit(99);}
+if(process.env.SKILLS_EXECUTOR_ACTIVE!=='1')process.exit(98);
 const prompt=fs.readFileSync(0,'utf8'),selection=args[args.indexOf('--model')+1],parts=selection.split('#');
 const call={args,prompt,model:parts[0],variant:parts[1]??null,overlay:JSON.parse(process.env.OPENCODE_CONFIG_CONTENT||'{}'),config_disabled:process.env.OPENCODE_DISABLE_PROJECT_CONFIG,project_disabled:process.env.OPENCODE_CONFIG_PROJECT_DISABLE,models_fetch_disabled:process.env.OPENCODE_DISABLE_MODELS_FETCH};
 fs.appendFileSync('calls.jsonl',JSON.stringify(call)+'\\n');

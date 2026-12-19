@@ -1,6 +1,6 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, existsSync, symlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn, spawnSync } from 'node:child_process';
@@ -60,6 +60,26 @@ async function fixture(entries = [entry('opencode-go/fixture', 'go')]) {
  put(globalCatalogPath(), catalog);
  return { base, shared, file, projects, catalog, config };
 }
+
+test('direct usage outside a linked project refreshes once and cached reads make no requests', async () => {
+ const f = await fixture(), cwd = join(f.base, 'unlinked'), trace = join(f.base, 'rpc');
+ mkdirSync(cwd);
+ const script = new URL('./provider-status.mjs', import.meta.url);
+ const code = `let requests=0;
+   globalThis.fetch=async()=>{requests++;return {ok:true,text:async()=>${JSON.stringify(JSON.stringify(usage(20)))}}};
+   await import(${JSON.stringify(script.href)});
+   console.error(requests);`;
+ for (const refresh of [true, false]) {
+  const result = spawnSync(process.execPath, ['--input-type=module','-e',code,fileURLToPath(script),...(refresh ? ['--refresh'] : [])],
+   { cwd, encoding:'utf8', env:{...process.env, POOL_NO_API_TRACE:trace} });
+  assert.equal(result.status, refresh ? 75 : 0); // Fake Codex is unavailable.
+  assert.equal(result.stderr.trim(), refresh ? '1' : '0');
+  assert.equal(existsSync(trace), refresh);
+  rmSync(trace, {force:true});
+  assert.equal(JSON.parse(result.stdout).refreshed, refresh);
+  assert.deepEqual(readdirSync(cwd), []);
+ }
+});
 
 test('all projects inherit one pool and automatic model selection; local files can only restrict it', async () => {
  const f = await fixture([entry('fixture/free', 'free'), entry('opencode-go/fixture', 'go')]);
