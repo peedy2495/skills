@@ -10,7 +10,7 @@ After final GPT acceptance or rejection, pass one trusted host aggregate on stdi
 
 Do not estimate, divide shared batch totals, reuse a turn across packages, inspect private sessions or substitute changes in account windows. Skip recording when attribution is missing. The helper validates the ledger binding and rejects duplicate IDs and packages. It cannot authenticate host testimony. Local `artifacts/opencode/host-usage.json` contains hashed identifiers, workflow, token total and acceptance only.
 
-Compare total GPT tokens including rejected work per accepted package for B and C. A positive B minus C difference favors C. Require accepted examples of both under the same consumer, task class, phase, context/output requirements, selected rules, host model/effort, catalog and policy. Small samples and different tasks remain uncertain. These are descriptive differences, never guaranteed savings. No automatic trials.
+Compare total GPT tokens including rejected work per accepted package for B and C. A positive B minus C difference favors C. Require accepted examples of both under the same consumer, task class, phase, context/output requirements, selected rules, main planning and handoff contracts, host model/effort, catalog and policy. Small samples and different tasks remain uncertain. These are descriptive differences, never guaranteed savings. No automatic trials.
 
 For an unpinned individual task the runner selects B only when complexity and risk are at most 1, validation at least 2, B uses fewer GPT tokens per acceptance and its observed acceptance rate is no worse. Otherwise keep C. Never use history to bypass live budget, permission or model gates. Explicit C, explicit B and batches keep their requested path.
 

@@ -202,8 +202,14 @@ function load(root) {
     for (const [,f] of section.matchAll(/^-\s+`(\.agents\/skills\/[^\n`]+)`[ \t]*$/gm)) {
       rules.push([f,digest(readFileSync(resolve(root,f)))]);
     }
+    // Compare B and C under the same planning and handoff rules, including
+    // both roles. Evidence from a different division of work is not comparable.
+    const workflow = ['../../../SKILL.md', '../SKILL.md', '../references/plan-template.md',
+      '../references/supervisor-contract.md', '../references/execution-contract.md',
+      '../references/implementation-report-template.md', './execute-plan.sh']
+      .map(path => digest(readFileSync(new URL(path, import.meta.url))));
     cfg.workflow_scope = digest([root, t.host, taskClass(t), t.phase, t.context_tokens, t.output_tokens,
-      rules, policyHash(cfg.p), cfg.c.revision, cfg.c.source.context_hash]);
+      workflow, rules, policyHash(cfg.p), cfg.c.revision, cfg.c.source.context_hash]);
     if (cfg.automatic && t.complexity <= 1 && t.risk <= 1 && t.validation >= 2 &&
         compare(root, cfg.workflow_scope).preferred === 'B') t.supervision = false;
   }

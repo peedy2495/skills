@@ -1,22 +1,26 @@
 ---
 name: cost-efficient-prompts
-description: Reduce tokens, paid model work and repeated context when executing prompts. Route only efficiency, model-budget and quota decisions; project behavior and specialist skills remain in the consuming project.
+description: Route project work from GPT planning in the main thread to supervised OpenCode Go execution by default. Minimize context and check budgets. Project rules and specialist skills stay local.
 ---
 
 # Cost-efficient prompts
 
-Preserve the user's goal, acceptance, project rules and authorization. Handle small tasks directly with existing tools. Delegate only when authorized and expected savings justify coordination, review and repair. Price alone cannot establish suitability. Keep GPT context to decisions and compact results.
+Preserve the user's goal, acceptance, project rules and authorization. Inside a runner stage, follow the supplied role and constraints and skip the host workflow below. Never delegate recursively or repeat host setup or quota checks.
 
-Give straightforward planning entirely to the supervisor. For complex planning and final acceptance use the strongest authorized GPT in the current host capability ranking at the appropriate effort level. Never infer strength from a name, silently change sessions or spend a model turn on selection. Give GPT the scoped decisions, acceptance evidence and relevant diffs. Under low GPT capacity combine acceptance and response, keeping blockers explicit.
+## Decide before implementation
 
-Select the smallest relevant project files/instructions. Reuse unchanged applicable context and check evidence; reload changed/lost context. Compress losslessly: preserve goals, priorities, conditions, exceptions and explicit constraints; keep the original wording when equivalence is uncertain. Canonical sources own rules; aliases do not add payloads. [Context policy](references/context.md) supplies cache boundaries only when maintaining selection/handoffs.
+- Answer a straightforward question directly. A direct edit must be obvious, isolated and low risk, with no dependency analysis, debugging or substantial verification. Judge the whole request before splitting it. Skip setup and refresh [usage](skills/llm-usage/SKILL.md) once per direct package or on explicit request.
+- Otherwise default to [supervised execution C](skills/opencode-executor/SKILL.md), including investigation, multi-step edits and work requiring tests. Use Go for supervision and work under existing eligibility, quota and fallback rules. The runner checks each start. Price alone cannot establish suitability.
+- Honor explicit routing and host restrictions. Reuse applicable authorization. If delegation is unauthorized or blocked, report the specific obstacle and required decision. Never silently take over execution in GPT. [Connect or repair](README.md#connect-a-project) only within authorized scope.
 
-Load one conditional route:
+## Plan and accept
 
-- Skip setup for direct work. [Connect or repair](README.md#connect-a-project) executor integration only as needed. First connection records catalog and tool metadata once without inference.
-- External job coordination: [agent coordination](references/agent-coordination.md); reuse the ignored project discovery, prefer native events and split only independent work packages. No repeated discovery or status polling.
-- Substantial authorized delegation uses the [executor](skills/opencode-executor/SKILL.md). Default to supervised execution (C) for managed packages. Keep worker details local.
-- Refresh [usage](skills/llm-usage/SKILL.md) once before direct work per package or on explicit request. The runner handles delegated starts. No duplicate queries or manual quota maintenance.
-- Explicit model catalog update: [catalog maintenance](skills/opencode-executor/references/catalog-update.md); capture inventory, then research missing assessments. Reuse valid ratings; metadata-only capture requires that scope.
+GPT owns the main plan in the current thread at the user's manually selected reasoning effort, even for simple delegated work. Reuse an agreed plan. Set the goal, package boundaries, dependencies, required decisions and observable acceptance before dispatch. Keep trivial answers and edits inline. Leave detailed steps, routine checks and repairs to the supervisor and worker.
 
-Implementation methods, domain skills and check commands come exclusively from the consumer. Keep setup, account and routing administration out of execution prompts. Report outcomes/check evidence/limits briefly; no guaranteed cache hits, measured savings or extra spending implied.
+Wait for the compact outcome or a decision. For final acceptance use the strongest authorized GPT available under host and user settings. Never infer strength from a name, silently change model, effort or session, or spend a turn on selection. Check only material gaps against the plan, evidence and relevant diffs. Combine acceptance and response under low GPT capacity. Report results, checks and blockers briefly.
+
+## Keep context scoped
+
+Take implementation methods and checks only from the consumer. Select applicable instructions. Reuse unchanged context and evidence. Reload changed or lost inputs. Preserve goals, priorities, conditions, exceptions and constraints during compression. Keep uncertain wording intact and avoid duplicate sources. Keep administration and raw logs outside handoffs. Never assume cache hits, savings or spending permission.
+
+Load [coordination](references/agent-coordination.md) only for external jobs, [catalog maintenance](skills/opencode-executor/references/catalog-update.md) for explicit updates (inventory and missing assessments unless limited to metadata) and [context policy](references/context.md) for selection or handoff maintenance. Reuse project discovery and native completion events. Avoid repeated queries and status polling.

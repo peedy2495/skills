@@ -48,7 +48,7 @@ cached planning evidence, not a live capability or delivery check. Concrete brid
 acknowledgement storage and product integrations remain owned by the host or consumer;
 this library supplies no notification service or application-specific workflow.
 
-## Delegate only when economical
+## Run supervised work
 
 Direct work needs no executor profile. For delegation create secret-free consumer `.agents/executor.json` containing only its applicable instruction paths:
 
@@ -58,7 +58,7 @@ Direct work needs no executor profile. For delegation create secret-free consume
 
 List exact existing consumer Markdown constraints; resolve applicable ancestor/nested rules explicitly through project-owned files. Empty instructions only when the plan supplies all constraints. Domain skills live under consumer `.agents/skills/`; this library never creates them. Invalid fields/traversal/external profile links fail closed. Shared routing favors qualified Go performance per cost and switches to qualified Free at low headroom. New shared configurations allow provisional evidence. Existing stricter permissions persist. Paid Console emergency starts require a shared monetary cap; Go uses the existing subscription. Local restrictions cannot enlarge provider capacity. Existing manual profiles remain compatible without shared setup.
 
-Managed tasks default to **C** including existing task files. Each supervisor and worker invocation has independent budget checks. See [task fields and workflow selection](skills/opencode-executor/references/routing-task.md) for estimates, single-worker mode B and serial batches. [Host guidance](SKILL.md) owns GPT selection and final acceptance. The runner cannot set host models or read host token totals. [Attributed usage](skills/opencode-executor/references/workflow-usage.md) supports local comparisons without inferring savings from account windows.
+Managed tasks default to **C** including existing task files. Each supervisor and worker invocation has independent budget checks. See [task fields and workflow selection](skills/opencode-executor/references/routing-task.md) for estimates, single-worker mode B and serial batches. [Host guidance](SKILL.md) defines the narrow direct-work exception, GPT main planning in the current thread at the manually selected effort, and final acceptance. The runner cannot change host models or effort or read host token totals. [Attributed usage](skills/opencode-executor/references/workflow-usage.md) supports local comparisons without inferring savings from account windows.
 
 Create Ready `.agents/PLAN.md` from the [task template](skills/opencode-executor/references/plan-template.md) and supply the task JSON for managed routing, then run
 

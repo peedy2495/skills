@@ -269,6 +269,7 @@ function supervised() {
 
 test('supervised package routes isolated roles, keeps the original plan, budgets one repair and recheck', () => {
   const f = supervised();
+  const plan = readFileSync(join(f.root,'.agents/PLAN.md'),'utf8');
   const check = f.run(['--check']);
   assert.equal(check.status, 0, check.stderr); assert.equal(f.calls().length, 0);
   assert(!existsSync(join(f.root,'artifacts')));
@@ -286,8 +287,12 @@ test('supervised package routes isolated roles, keeps the original plan, budgets
     assert.equal(c.prompt.includes('# Implementation report format'), i % 2 === 1);
     assert.equal(c.prompt.includes('# OpenCode supervisor'), i % 2 === 0);
     assert.equal(c.prompt.split('Preserve fixture data.').length, 2);
+    assert.equal(c.prompt.split(plan).length, 2);
+    assert.equal(c.prompt.includes('Refine the approved main plan'), i === 0);
+    assert(!c.prompt.includes('manually selected reasoning effort'));
     assert(!c.prompt.includes('Fixture progress marker'));
   }
+  assert.match(calls[0].prompt, /BLOCKED for required plan changes/);
   assert.match(calls[1].prompt, /Assign fixture work/);
   assert.match(calls[2].prompt, /Native fixture passed/);
   assert.match(calls[3].prompt, /Check fixture evidence/);
@@ -368,8 +373,8 @@ test('batch orders dependencies, uses default C on old tasks, preserves root sta
 test('only attributed, comparable GPT evidence changes default C, with scope and explicit overrides preserved', async () => {
   const {record,hostMode} = await import('./workflow-usage.mjs');
   const f = supervised();
-  const execute = (id, supervision, model='gpt-test') => {
-    f.edit('executor-task', t => { t.task_id = id; t.host = {model,effort:'high'}; t.supervision = supervision; });
+  const execute = (id, supervision, model='gpt-test', effort='high') => {
+    f.edit('executor-task', t => { t.task_id = id; t.host = {model,effort}; t.supervision = supervision; });
     const result = f.run();
     assert.equal(result.status,0,result.stderr);
     return f.runs().at(-1).decision;
@@ -386,6 +391,7 @@ test('only attributed, comparable GPT evidence changes default C, with scope and
   assert.equal(execute('automatic',undefined).stage,undefined);
   assert.equal(execute('forced',{}).stage,'review');
   assert.equal(execute('different',undefined,'gpt-other').stage,'review');
+  assert.equal(execute('new-effort',undefined,'gpt-test','medium').stage,'review');
   const sample = {status:'ok',buckets:[{id:'codex',primary:{remaining_percent:9,resets_at:'2026-01-02T00:00:00Z'}}]};
   assert.equal(hostMode(sample,Date.parse('2026-01-01')),'compact');
   assert.equal(hostMode(sample,Date.parse('2026-01-03')),'unknown');

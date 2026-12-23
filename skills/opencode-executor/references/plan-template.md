@@ -21,7 +21,7 @@ Task-local only; no unrelated product requirements.
 
 # Implementation
 
-- [ ] Bounded package, intended behavior and any required design decision. For simple work supply the goal and constraints only. The supervisor plans the steps.
+- [ ] Main plan for this package, including intended behavior and agreed decisions. Leave detailed worker steps to dispatch.
 - [ ] Dependent package and prerequisite, if applicable.
 
 Actions and methods come from this project's goal/rules, never shared implementation defaults.

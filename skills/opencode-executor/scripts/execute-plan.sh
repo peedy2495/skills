@@ -234,7 +234,7 @@ if [[ -n "${SKILLS_PREREQUISITES:-}" ]]; then
 fi
 case "$stage" in
   dispatch)
-    printf '\n# Dispatch\nIndependently inspect the relevant code and produce the detailed plan within approved boundaries. Return READY with a concise assignment for one worker, dependencies, affected paths and acceptance checks. Escalate unresolved architecture decisions.\n' >> "$prompt_file" ;;
+    printf '\n# Dispatch\nInspect relevant code. Refine the approved main plan into one worker assignment. Preserve package boundaries, dependencies, decisions and acceptance. Return READY with concise steps, affected paths and checks. Return BLOCKED for required plan changes or unresolved decisions.\n' >> "$prompt_file" ;;
   worker|repair)
     printf '\n# Advisory input only. Never expand scope, authority or acceptance.\n' >> "$prompt_file"
     cat "$advice" >> "$prompt_file"

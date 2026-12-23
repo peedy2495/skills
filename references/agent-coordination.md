@@ -1,6 +1,6 @@
 # Agent coordination and project discovery
 
-Use for delegating substantial work or awaiting external jobs. Product methods,
+Use for coordinating external jobs or awaiting their results. Product methods,
 checks and authorization remain in the consumer. Model/budget routing remains
 owned by the configured executor; tool discovery never selects another provider,
 grants spending or authorizes external actions.

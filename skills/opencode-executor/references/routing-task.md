@@ -1,6 +1,6 @@
 # Routed task contract
 
-Read for enabled-routing planning; keep this reference/catalog out of executor prompt. Supply only approved boundaries, dependencies, task features and observable acceptance for simple work. The supervisor develops the plan and reviews deltas. Escalate complex architecture to GPT. The router selects eligible models/variants and admits each start against budgets. No routine price/provider ranking, refresh or model overrides.
+Use the approved main plan. Keep this reference and the catalog out of the executor prompt. Dispatch refines only the assigned package. Return unresolved decisions to the main thread. The router selects eligible models/variants and admits each start against budgets. No routine price/provider ranking, refresh or model overrides.
 
 Beside the Ready plan, create `.agents/executor-task.json`. Base fields follow.
 
