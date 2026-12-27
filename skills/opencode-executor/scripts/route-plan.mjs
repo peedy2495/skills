@@ -4,22 +4,23 @@ import { homedir } from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { assert, configuration, digest, key, local, taskClass, taskDirectory, json } from './routing-schema.mjs';
+import { requireStandardQuality, assert, configuration, digest, key, local, taskClass, taskDirectory, json } from './routing-schema.mjs';
 import { checkBudget, readState, transaction, atomicJSON } from './budget.mjs';
 import { compare, hostMode } from './workflow-usage.mjs';
 import { supervisorResult } from './supervisor-result.mjs';
 import { collectUsage } from './collect-usage.mjs';
 import { globalCatalogDirectory } from './catalog-store.mjs';
 import { withCredits, readCredits } from './credits.mjs';
-import { runtimeVersion, executionOverlay } from './opencode-runtime.mjs';
+import { runtimeVersion, identifyRuntime, executionOverlay } from './opencode-runtime.mjs';
 import { consumerConfiguration, emergencyApproved, supervisorApproved } from './consumer-config.mjs';
 
 // Selection semantics are part of the admission contract, independently of
 // catalog metadata. Old pending starts require re-evaluation after this change.
-const policyHash = p => digest(['supervised-value-v2', p]);
+const contractHash = digest(readFileSync(new URL('./work-contract.mjs', import.meta.url)));
+const policyHash = p => digest(['supervised-value-v2', contractHash, p]);
 
 export function contextHash(root, scope = 'project', version = '1.18.31') {
-  const sources = [], visited = new Set(), v2 = runtimeVersion(version).major === 2;
+  const sources = [], visited = new Set(), runtime = identifyRuntime(version), v2 = runtime.major === 2;
   function scan(path) {
     // The catalog shares a directory with other project/configuration files.
     // Exclude only its owned metadata, never the whole containing directory.
@@ -71,7 +72,8 @@ export function contextHash(root, scope = 'project', version = '1.18.31') {
       if (dirname(current) === current) break;
     }
     inputs.sources = [...new Map(sources.map(item => [item[0], item])).values()].sort((a, b) => a[0].localeCompare(b[0]));
-    inputs.execution_adapter = `v${runtimeVersion(version).version}-native-standalone-stdin-1`;
+    inputs.execution_adapter = `v${runtime.version}-native-standalone-stdin-1`;
+    if (runtime.candidate) inputs.executable = [s.dev, s.ino, s.ctimeMs];
   }
   return digest(inputs);
 }
@@ -192,6 +194,7 @@ export function select(cfg, state, allowXhigh, fallback = false, shared = null, 
 }
 function load(root) {
   const cfg = configuration(root);
+  runtimeVersion(cfg.c.source.cli_version, cfg.c.source);
   assert(contextHash(root, cfg.catalog_scope, cfg.c.source.cli_version) === cfg.c.source.context_hash, 'OpenCode configuration incompatible with catalog fingerprint; no automatic refresh');
   const { t } = cfg;
   if (t.host && !process.env.SKILLS_PACKAGE_ID) {
@@ -369,7 +372,10 @@ export async function finish(root, id, exit) {
       ...(supervisor && !unchanged ? { supervisor_violation: true } : {}),
       ...(r.start_shared_credits ? { shared_credits_start: r.start_shared_credits } : {}),
       fallback_safe: exit !== 0 && usage.before_work && unchanged && reportUnchanged && r.decision.billing === 'free' && r.decision.auto_fallback, finished_at: new Date().toISOString() };
-    if (r.decision.stage) {
+    if (identifyRuntime(r.cli_version).candidate && (!usage.complete || usage.usage.tokens === null || usage.error)) {
+      outcome.verdict = 'INVALID';
+      outcome.fallback_safe = false;
+    } else if (r.decision.stage) {
       outcome.workspace_after = workspace;
       outcome.report_after = reportHash(root);
       if (supervisor && unchanged && exit === 0) {
@@ -403,7 +409,9 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(fileURLToPath
         routed = p.enabled;
       }
       if (!routed && existsSync(local(root, taskDirectory() + '/executor-task.json'))) {
-        assert(json(root, taskDirectory() + '/executor-task.json').supervision === false, 'Supervision requires managed routing');
+        const task = json(root, taskDirectory() + '/executor-task.json');
+        requireStandardQuality(task);
+        assert(task.supervision === false, 'Supervision requires managed routing');
       }
       console.log(routed ? 'routed' : 'legacy');
     } else if (['workspace-lock', 'workspace-unlock'].includes(command)) {
@@ -431,8 +439,8 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(fileURLToPath
       mkdirSync(directory, { recursive: true, mode: 0o700 });
       writeFileSync(join(directory, 'decision.json'), JSON.stringify(d) + '\n', { flag: 'wx', mode: 0o400 });
       console.log([d.run_id, d.model, d.variant ?? ''].join('\n'));
-    } else if (command === 'runtime-check') { assert(runtimeVersion(load(root).c.source.cli_version).version === runtimeVersion(value).version, 'Installed CLI differs from catalog version; no automatic refresh'); }
-    else if (command === 'claim') { const cfg = load(root); const prepared = executionOverlay(cfg.c.source.cli_version, '', JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}')); const d = await claim(root, value, { stage, source }); if (runtimeVersion(cfg.c.source.cli_version).major === 1) prepared.small_model = d.model;
+    } else if (command === 'runtime-check') { assert(identifyRuntime(load(root).c.source.cli_version).version === identifyRuntime(value).version, 'Installed CLI differs from catalog version; no automatic refresh'); }
+    else if (command === 'claim') { const cfg = load(root); const prepared = executionOverlay(cfg.c.source.cli_version, '', JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}')); const d = await claim(root, value, { stage, source }); if (identifyRuntime(cfg.c.source.cli_version).major === 1) prepared.small_model = d.model;
       if (d.host_mode === 'compact') writeFileSync(local(root, 'artifacts/opencode/runs/' + value + '/compact'), '1', { flag: 'wx', mode: 0o600 });
       process.stdout.write(JSON.stringify(prepared));
     }

@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSyn
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { runtimeVersion, executionOverlay } from './opencode-runtime.mjs';
+import { adapterBinding, runtimeVersion, executionOverlay } from './opencode-runtime.mjs';
 import { readCLIMetadata, normalizeV2Models } from './read-cli-metadata.mjs';
 import { parseModels, buildCatalog, initialAssessments } from './refresh-model-catalog.mjs';
 import { axes, digest } from './routing-schema.mjs';
@@ -61,7 +61,7 @@ function fixture(routed=false,version='2.2.2'){
  writeFileSync(join(root,'.agents/IMPLEMENTATION_REPORT.md'),'existing report\n');
  json(join(root,'.agents/executor.json'),{model:'fixture/go',effort:'high',instructions:['AGENTS.md']});
  const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('OPENCODE_')));
- env.PATH=bin+':'+process.env.PATH;env.XDG_CONFIG_HOME=join(base,'config');env.V2_TEST_VERSION='opencode v'+version;
+ env.PATH=bin+':'+process.env.PATH;env.HOME=join(base,'home');mkdirSync(env.HOME,{recursive:true});env.XDG_CONFIG_HOME=join(base,'config');env.V2_TEST_VERSION='opencode v'+version;
  env.OPENCODE_CONFIG_CONTENT=JSON.stringify({permissions:[{action:'shell',resource:'*',effect:'ask'}],policies:[{action:'tool.use',resource:'shell:danger *',effect:'deny'}]});
  assert.equal(spawnSync('git',['init','-q',root],{env}).status,0);
  if(routed){
@@ -77,8 +77,8 @@ function fixture(routed=false,version='2.2.2'){
 }
 
 test('native runtime rejects unknown releases and preserves permissions while denying delegation/extra AI',()=>{
- assert.equal(runtimeVersion('opencode v2.2.2').major,2);assert.equal(runtimeVersion('opencode v2.2.3').major,2);assert.equal(runtimeVersion('1.18.31').major,1);
- for(const v of ['2.2.4','3.0.0','garbage'])assert.throws(()=>runtimeVersion(v));
+ assert.equal(runtimeVersion('1.18.31').major,1);
+ for(const v of ['2.2.4','2.3.0-rc.1','2.3.1','3.0.0','garbage'])assert.throws(()=>runtimeVersion(v));
  const initial={warming:true,compaction:{auto:true,keep:{tokens:8000}},policies:[{action:'tool.use',resource:'shell:*',effect:'deny'}],agents:{build:{permissions:[{action:'edit',resource:'*',effect:'ask'}]}}};
  const c=executionOverlay('2.2.2','fixture/go',initial);
  assert.equal(initial.warming,true);assert.equal(c.warming,false);assert.equal(c.compaction.auto,false);assert.equal(c.compaction.keep.tokens,8000);
@@ -89,8 +89,27 @@ test('native runtime rejects unknown releases and preserves permissions while de
  assert.throws(()=>executionOverlay('2.2.2','fixture/go',{agents:{build:[]}}),/Invalid V2 build agent/);
 });
 
-test('both supported V2 releases execute routed exact variants and safe fallback through the native adapter',()=>{
- for(const version of ['2.2.2','2.2.3']){
+test('high quality blocks worker admission even without supervision',()=>{
+ const f=fixture(true),path=join(f.root,'.agents/executor-task.json');
+ json(path,{...JSON.parse(readFileSync(path)),quality:'high'});
+ const result=f.run();
+ assert.notEqual(result.status,0);assert.match(result.stderr,/requires GPT/);assert.deepEqual(f.calls(),[]);
+});
+
+test('candidate requires bound evidence and stops on uncertain usage without retry',()=>{
+ for(const failure of ['', 'technical']){
+  const f=fixture(true,'2.3.1'),path=join(f.root,'.agents/model-catalog.json'),catalog=JSON.parse(readFileSync(path));
+  assert.notEqual(f.run().status,0);assert.deepEqual(f.calls(),[]);
+  catalog.source.adapter_hash=adapterBinding('2.3.1',catalog.source.context_hash);
+  json(path,catalog);
+  const result=f.run([],{V2_TEST_FAILURE:failure});
+  assert.equal(result.status,failure?65:0,result.stderr+result.stdout);assert.equal(f.calls().length,1);
+ }
+});
+
+test('supported V2 releases execute routed exact variants and safe fallback through the native adapter',()=>{
+ for(const version of ['2.2.2','2.2.3','2.3.0']){
+  assert.deepEqual(runtimeVersion('opencode v'+version),{version,major:2});
   const f=fixture(true,version),result=f.run([],{V2_TEST_FAILURE:'technical'});
   assert.equal(result.status,0,result.stderr+result.stdout);
   assert.deepEqual(f.calls().map(c=>[c.model,c.variant]),[['fixture/free','careful'],['fixture/go',null]]);

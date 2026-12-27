@@ -6,6 +6,7 @@ import { assert, axes, catalog, digest, json, key, local, object, text } from '.
 import { contextHash } from './route-plan.mjs';
 import { atomicJSON } from './budget.mjs';
 import { globalCatalogPath } from './catalog-store.mjs';
+import { adapterBinding } from './opencode-runtime.mjs';
 import { readCLIMetadata } from './read-cli-metadata.mjs';
 import { assessed, assessmentWork } from './assessment-work.mjs';
 
@@ -217,6 +218,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(fileURLToPath
     assert(before === contextHash(root, scope, captured.version), 'Configuration changed during catalog capture');
     const { models, agent, version } = captured;
     const source = { kind: 'opencode-cli', cli_version: version, captured_at: new Date().toISOString(), context_hash: before,
+      ...(captured.verifiedAdapter ? { adapter_hash: adapterBinding(version, before) } : {}),
       metadata_hash: digest(captured.metadata), ...(global ? { scope: 'global' } : {}) };
     let exclusions = [];
     if (global) {

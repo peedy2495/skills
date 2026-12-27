@@ -9,15 +9,16 @@ Preserve the user's goal, acceptance, project rules and authorization. Inside a 
 
 ## Decide before implementation
 
-- Answer a straightforward question directly. A direct edit must be obvious, isolated and low risk, with no dependency analysis, debugging or substantial verification. Judge the whole request before splitting it. Skip setup and refresh [usage](skills/llm-usage/SKILL.md) once per direct package or on explicit request.
+- Answer a straightforward question directly. Use authorized tools directly for simple mechanical operations (including Git and test runs). GPT may edit directly when cheaper overall, obvious, isolated and low risk, with no dependency analysis, debugging or substantial verification. Judge the whole request before splitting it. Skip setup and refresh [usage](skills/llm-usage/SKILL.md) once per direct package or on explicit request.
+- Keep high-quality technical planning, architecture, complex dependency decisions and critical implementation or debugging with GPT. Delegate separable routine work only within the agreed boundaries.
 - Otherwise default to [supervised execution C](skills/opencode-executor/SKILL.md), including investigation, multi-step edits and work requiring tests. Use Go for supervision and work under existing eligibility, quota and fallback rules. The runner checks each start. Price alone cannot establish suitability.
 - Honor explicit routing and host restrictions. Reuse applicable authorization. If delegation is unauthorized or blocked, report the specific obstacle and required decision. Never silently take over execution in GPT. [Connect or repair](README.md#connect-a-project) only within authorized scope.
 
 ## Plan and accept
 
-GPT owns the main plan in the current thread at the user's manually selected reasoning effort, even for simple delegated work. Reuse an agreed plan. Set the goal, package boundaries, dependencies, required decisions and observable acceptance before dispatch. Keep trivial answers and edits inline. Leave detailed steps, routine checks and repairs to the supervisor and worker.
+GPT owns the main plan in the current thread at the user's manually selected reasoning effort, even for simple delegated work. Reuse an agreed plan. Set the goal, package boundaries, dependencies, required decisions and observable acceptance before dispatch. Keep trivial answers and edits inline. Use a qualified Go supervisor for ordinary technical detail planning and a worker for routine implementation, checks and repairs. Stop on missing qualifications. Never duplicate the main plan.
 
-Wait for the compact outcome or a decision. For final acceptance use the strongest authorized GPT available under host and user settings. Never infer strength from a name, silently change model, effort or session, or spend a turn on selection. Check only material gaps against the plan, evidence and relevant diffs. Combine acceptance and response under low GPT capacity. Report results, checks and blockers briefly.
+Wait for the compact outcome or a decision. GPT owns final acceptance at the selected effort. Recommend a different effort only when material. Use xhigh only on explicit selection. OpenCode variants are independent. Never infer strength from a name, silently change model, effort or session, or spend a turn on selection. Check only material gaps against the plan, evidence and relevant diffs. Combine acceptance and response under low GPT capacity. Report results, checks and blockers briefly.
 
 ## Keep context scoped
 

@@ -108,7 +108,7 @@ if [[ "$check_only" == true ]]; then
   printf '%s\n' 'Local prerequisites OK. No model call or report write; credentials and service availability are untested.'
   exit 0
 fi
-runtime_output="$(node "$script_dir/opencode-runtime.mjs" probe)" || fail 69 'OpenCode runtime unavailable'
+runtime_output="$(node "$script_dir/opencode-runtime.mjs" probe "$mode")" || fail 69 'OpenCode runtime unavailable'
 mapfile -t runtime_values <<< "$runtime_output"
 runtime_major="${runtime_values[0]}"
 cli_version="${runtime_values[1]}"
@@ -299,7 +299,7 @@ case "$report_status" in
     if [[ "$(section 'Plan Deviations')" != '- none' || "$(section Blockers)" != '- none' ]]; then
       fail 2 'SUCCESS contains deviations or blockers; supervisor must triage the report'
     fi
-    if [[ "$stage" == single ]]; then printf '%s\n' 'state=completed: supervisor checks compact report, changed paths and relevant diff against the plan; reuse tests, no transcript reread or automatic test rerun.'; fi
+    if [[ "$mode" == legacy ]]; then printf '%s\n' 'state=completed: supervisor checks compact report, changed paths and relevant diff against the plan; reuse tests, no transcript reread or automatic test rerun.'; fi
     ;;
   PARTIAL)
     if [[ "$stage" == worker && "$(section Blockers)" == '- none' && "$(section 'Plan Deviations')" == '- none' ]]; then
@@ -348,7 +348,7 @@ run_stage() {
       printf 'Routing: safe technical Free failure; checking one authorized funded start.\n'
       continue
     fi
-    if [[ "$outcome" == INVALID ]]; then fail 65 "Invalid supervisor result. Inspect $route_dir privately."; fi
+    if [[ "$outcome" == INVALID ]]; then fail 65 "Invalid usage or supervisor result. Inspect $route_dir privately."; fi
     if [[ "$outcome" == supervisor-changed-workspace ]]; then fail 65 'Supervisor changed workspace or report. Inspect before continuing.'; fi
     if ((result == 0)); then rm -f -- "$route_dir/events.jsonl" "$route_dir/stderr.log"; fi
     if [[ "$stage" == single ]]; then

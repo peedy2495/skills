@@ -1,7 +1,8 @@
+import { isDeepStrictEqual as equal } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { assert } from './routing-schema.mjs';
-import { runtimeVersion } from './opencode-runtime.mjs';
+import { identifyRuntime, executionOverlay } from './opencode-runtime.mjs';
 
 // Metadata only; called by the explicitly requested catalog updater, never routing.
 // Provider/config/agent objects can contain secrets: hash in memory, never log/save.
@@ -37,10 +38,10 @@ export function normalizeV2Models(ids, items, providers = []) {
 }
 export function readCLIMetadata(root, parseV1, cliOverride, onVersion = () => {}) {
   const env = { ...process.env, OPENCODE_CONFIG_PROJECT_DISABLE: '1', OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_DISABLE_MODELS_FETCH: '1' };
-  const cli = cliOverride ?? (args => execFileSync('opencode', args, {
-    cwd: root, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'],
+  const cli = cliOverride ?? ((args, overlay) => execFileSync('opencode', args, {
+    cwd: root, env: overlay ? { ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify(overlay) } : env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'],
   }));
-  const version = cli(['--version']).trim(), runtime = runtimeVersion(version);
+  const version = cli(['--version']).trim(), runtime = identifyRuntime(version);
   onVersion(version);
   if (runtime.major === 1) {
     const resolved = JSON.parse(cli(['debug', 'config']));
@@ -50,8 +51,8 @@ export function readCLIMetadata(root, parseV1, cliOverride, onVersion = () => {}
   }
   const ids = cli(['models', '--standalone']).trim().split(/\r?\n/).filter(Boolean);
   assert(ids.every(id => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./:-]+$/.test(id)), 'Unsupported V2 model ID output');
-  const read = operation => {
-    const response = JSON.parse(cli(['api', '--standalone', operation]));
+  const read = (operation, overlay) => {
+    const response = JSON.parse(cli(['api', '--standalone', operation], overlay));
     assert(response.location?.directory && realpathSync(response.location.directory) === realpathSync(root), 'V2 metadata location differs from execution directory');
     return response.data;
   };
@@ -61,6 +62,40 @@ export function readCLIMetadata(root, parseV1, cliOverride, onVersion = () => {}
   assert(items.filter(m => ids.includes(`${m.providerID}/${m.id}`)).every(m => providers.some(p => p.id === m.providerID)), 'Effective V2 provider metadata unavailable');
   const agent = agents.find(a => a.id === 'build');
   assert(agent && agent.request && Array.isArray(agent.permissions), 'Effective V2 build agent unavailable');
-  return { version, models: normalizeV2Models(ids, items, providers), agent,
+  const models = normalizeV2Models(ids, items, providers);
+  if (runtime.candidate) {
+    // Metadata only. Never invoke a bare run or submit a prompt during discovery.
+    const help = cli(['run', '--help']);
+    const flags = new Set(help.match(/--[a-z][a-z-]*/g));
+    assert(['--standalone', '--agent', '--model', '--title', '--format'].every(flag => flags.has(flag)) &&
+      /\bjson\b/i.test(help) && /\bstdin\b/i.test(help) && /#variant\b/i.test(help),
+      'Cannot verify standalone JSON, stdin or variant support');
+    const overlay = executionOverlay(version, '', JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}'));
+    const effective = read('agent.list', overlay);
+    assert(Array.isArray(effective), 'Missing restricted agent list');
+    const builds = effective.filter(a => a.id === 'build');
+    const rules = builds[0]?.permissions;
+    assert(builds.length === 1 && Array.isArray(rules) &&
+      equal(rules, [...agent.permissions, ...executionOverlay(version, '').agents.build.permissions]) &&
+      equal(builds[0].request, agent.request) &&
+      effective.every(a => !['compaction','summary','title'].includes(a.id) || a.disabled === true),
+      'Cannot verify effective agent restrictions');
+    const docs = JSON.parse(cli(['debug', 'config', '--standalone'], overlay));
+    assert(Array.isArray(docs) && docs.some(d => d.info?.warming === false && d.info?.compaction?.auto === false &&
+      equal(d.info?.policies, overlay.policies) &&
+      ['title', 'summary', 'compaction'].every(id => d.info?.agents?.[id]?.disabled === true)), 'Cannot verify runtime policies');
+    if (runtime.extended) {
+      // A new minor must also expose the transport on each command and
+      // resolve the same inventory under the actual restrictions.
+      for (const command of ['models', 'api']) {
+        assert(/--standalone\b/.test(cli([command, '--help'])), 'Missing standalone metadata support');
+      }
+      assert(equal(read('model.list', overlay), items) &&
+        equal(read('provider.list', overlay), providers),
+        'Restricted model or provider metadata changed');
+    }
+    assert(cli(['--version']).trim() === version, 'OpenCode changed during capability check');
+  }
+  return { version, models, agent, ...(runtime.candidate ? { verifiedAdapter: true } : {}),
     metadata: [ids, items, providers, resolved, agents] };
 }

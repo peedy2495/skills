@@ -1,3 +1,4 @@
+import { workContract } from './work-contract.mjs';
 import { readFileSync, realpathSync, existsSync } from 'node:fs';
 import { resolve, relative, isAbsolute, dirname } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -42,7 +43,8 @@ export function local(root, name) {
 export const json = (root, name) => JSON.parse(readFileSync(local(root, name), 'utf8'));
 export function catalog(c) {
   object(c, ['schema_version', 'revision', 'source', 'credit_unit', 'entries'], ['unassessed', 'exclusions']);
-  object(c.source, ['kind', 'cli_version', 'captured_at', 'context_hash', 'metadata_hash'], ['scope']);
+  object(c.source, ['kind', 'cli_version', 'captured_at', 'context_hash', 'metadata_hash'], ['scope', 'adapter_hash']);
+  if (c.source.adapter_hash !== undefined) assert(/^[a-f0-9]{64}$/.test(c.source.adapter_hash), 'Invalid CLI evidence');
   assert([1, 2].includes(c.schema_version) && c.source.kind === 'opencode-cli' && text(c.revision) && text(c.credit_unit), 'Invalid catalog provenance');
   if (c.schema_version === 2) {
     assert(c.source.scope === 'global' && Array.isArray(c.unassessed) && Array.isArray(c.exclusions), 'Invalid global catalog');
@@ -122,6 +124,9 @@ export function taskDirectory(id = process.env.SKILLS_PACKAGE_ID) {
   assert(/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,99}$/.test(id), 'Invalid package ID');
   return '.agents/packages/' + id;
 }
+export function requireStandardQuality(t) {
+  assert(workContract({ quality: t.quality }).route === 'C', 'High-quality work requires GPT');
+}
 export function configuration(root) {
   const shared = consumerConfiguration();
   const overrides = existsSync(local(root, '.agents/routing-policy.json')) ? json(root, '.agents/routing-policy.json') : null;
@@ -163,7 +168,8 @@ export function configuration(root) {
     }
   }
   const t = json(root, taskDirectory() + '/executor-task.json');
-  object(t, ['schema_version', 'task_id', 'operations', 'complexity', 'risk', 'validation', 'context_tokens', 'output_tokens', 'estimated_tokens', 'phase'], ['supervision','host']);
+  object(t, ['schema_version', 'task_id', 'operations', 'complexity', 'risk', 'validation', 'context_tokens', 'output_tokens', 'estimated_tokens', 'phase'], ['supervision','host','quality']);
+  requireStandardQuality(t);
   assert(t.schema_version === 1 && text(t.task_id) && ['implementation', 'repair', 'validation', 'specialist'].includes(t.phase), 'Invalid task');
   assert(Array.isArray(t.operations) && t.operations.length > 0 && t.operations.every(k => ['implementation', 'debugging', 'refactoring'].includes(k)), 'Invalid task operations');
   assert(['complexity', 'risk', 'validation'].every(k => integer(t[k]) && t[k] <= 3), 'Invalid task features');

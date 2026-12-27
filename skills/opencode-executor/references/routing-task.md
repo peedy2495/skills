@@ -2,6 +2,8 @@
 
 Use the approved main plan. Keep this reference and the catalog out of the executor prompt. Dispatch refines only the assigned package. Return unresolved decisions to the main thread. The router selects eligible models/variants and admits each start against budgets. No routine price/provider ranking, refresh or model overrides.
 
+Omit optional `quality` for standard work. Marking a package `"quality":"high"` blocks OpenCode admission, including unsupervised execution. Keep that work in GPT. Classify before dispatch under the main skill.
+
 Beside the Ready plan, create `.agents/executor-task.json`. Base fields follow.
 
 ```json
