@@ -1,5 +1,8 @@
 import { isDeepStrictEqual as equal } from 'node:util';
-import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { execFileSync, spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { assert } from './routing-schema.mjs';
 import { identifyRuntime, executionOverlay } from './opencode-runtime.mjs';
@@ -36,11 +39,36 @@ export function normalizeV2Models(ids, items, providers = []) {
   assert(models.size === available.size, 'V2 CLI list and effective model metadata disagree');
   return models;
 }
-export function readCLIMetadata(root, parseV1, cliOverride, onVersion = () => {}) {
+// 2.6.7 API reads can precede plugin activation. Run models (which waits
+// for plugins) and its dependent reads on the same private CLI-owned lease.
+async function inventory(root, env, invoke) {
+  const local = { ...env, OPENCODE_USERNAME:'opencode', OPENCODE_PASSWORD:randomBytes(32).toString('base64url') };
+  const child = spawn('opencode', ['serve','--stdio','--port','0','--hostname','127.0.0.1'],
+    { cwd:root, env:local, stdio:['pipe','pipe','ignore'] });
+  const lines = createInterface({ input:child.stdout });
+  const closed = once(child, 'close').catch(() => {});
+  try {
+    const [line] = await once(lines, 'line', { signal:AbortSignal.timeout(15000) });
+    const { url } = JSON.parse(line);
+    assert(/^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}\/?$/.test(url), 'Invalid private metadata endpoint');
+    const read = (...args) => invoke([...args, '--server', url], local);
+    return { models:read('models'), debug:read('debug','config'),
+      ...Object.fromEntries(['model.list','provider.list','agent.list'].map(op => [op,read('api',op)])) };
+  } finally {
+    child.stdin.end();
+    const timeout = setTimeout(() => child.kill('SIGKILL'), 3000);
+    await closed;
+    clearTimeout(timeout);
+    lines.close();
+  }
+}
+
+export async function readCLIMetadata(root, parseV1, cliOverride, onVersion = () => {}) {
   const env = { ...process.env, OPENCODE_CONFIG_PROJECT_DISABLE: '1', OPENCODE_DISABLE_PROJECT_CONFIG: '1', OPENCODE_DISABLE_MODELS_FETCH: '1' };
-  const cli = cliOverride ?? ((args, overlay) => execFileSync('opencode', args, {
-    cwd: root, env: overlay ? { ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify(overlay) } : env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'],
-  }));
+  const invoke = (args, environment = env) => execFileSync('opencode', args, {
+    cwd: root, env: environment, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, timeout: 60000, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const cli = cliOverride ?? ((args, overlay) => invoke(args, overlay ? { ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify(overlay) } : env));
   const version = cli(['--version']).trim(), runtime = identifyRuntime(version);
   onVersion(version);
   if (runtime.major === 1) {
@@ -49,14 +77,17 @@ export function readCLIMetadata(root, parseV1, cliOverride, onVersion = () => {}
     const output = cli(['models', '--verbose']);
     return { version, models: parseV1(output), agent, metadata: [output, resolved, agent] };
   }
-  const ids = cli(['models', '--standalone']).trim().split(/\r?\n/).filter(Boolean);
+  const pinned = runtime.version === '2.6.7';
+  const base = pinned && !cliOverride ? await inventory(root, env, invoke) : null;
+  let restricted;
+  const ids = (base?.models ?? cli(['models', '--standalone'])).trim().split(/\r?\n/).filter(Boolean);
   assert(ids.every(id => /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_./:-]+$/.test(id)), 'Unsupported V2 model ID output');
   const read = (operation, overlay) => {
-    const response = JSON.parse(cli(['api', '--standalone', operation], overlay));
+    const response = JSON.parse((overlay ? restricted : base)?.[operation] ?? cli(['api', '--standalone', operation], overlay));
     assert(response.location?.directory && realpathSync(response.location.directory) === realpathSync(root), 'V2 metadata location differs from execution directory');
     return response.data;
   };
-  const resolved = JSON.parse(cli(['debug', 'config', '--standalone']));
+  const resolved = JSON.parse(base?.debug ?? cli(['debug', 'config', '--standalone']));
   const items = read('model.list'), providers = read('provider.list'), agents = read('agent.list');
   assert(Array.isArray(resolved) && Array.isArray(items) && Array.isArray(providers) && Array.isArray(agents), 'Incomplete V2 effective configuration');
   assert(items.filter(m => ids.includes(`${m.providerID}/${m.id}`)).every(m => providers.some(p => p.id === m.providerID)), 'Effective V2 provider metadata unavailable');
@@ -68,19 +99,30 @@ export function readCLIMetadata(root, parseV1, cliOverride, onVersion = () => {}
     const help = cli(['run', '--help']);
     const flags = new Set(help.match(/--[a-z][a-z-]*/g));
     assert(['--standalone', '--agent', '--model', '--title', '--format'].every(flag => flags.has(flag)) &&
-      /\bjson\b/i.test(help) && /\bstdin\b/i.test(help) && /#variant\b/i.test(help),
+      /\bjson\b/i.test(help) && (pinned || /\bstdin\b/i.test(help)) && /#variant\b/i.test(help),
       'Cannot verify standalone JSON, stdin or variant support');
     const overlay = executionOverlay(version, '', JSON.parse(process.env.OPENCODE_CONFIG_CONTENT || '{}'));
+    if (base) {
+      restricted = await inventory(root, { ...env, OPENCODE_CONFIG_CONTENT:JSON.stringify(overlay) }, invoke);
+      assert(restricted.models === base.models, 'Restricted CLI inventory changed');
+    }
     const effective = read('agent.list', overlay);
     assert(Array.isArray(effective), 'Missing restricted agent list');
     const builds = effective.filter(a => a.id === 'build');
     const rules = builds[0]?.permissions;
+    const denies = executionOverlay(version, '').agents.build.permissions;
+    // 2.6.7 appends plugin restrictions after inline rules. Accept only
+    // unchanged trailing denies and an exact insertion of the required rules.
+    const expected = [...agent.permissions];
+    let index = expected.length;
+    if (pinned) while (index && expected[index - 1].effect === 'deny') index--;
+    expected.splice(index, 0, ...denies);
     assert(builds.length === 1 && Array.isArray(rules) &&
-      equal(rules, [...agent.permissions, ...executionOverlay(version, '').agents.build.permissions]) &&
+      equal(rules, expected) &&
       equal(builds[0].request, agent.request) &&
       effective.every(a => !['compaction','summary','title'].includes(a.id) || a.disabled === true),
       'Cannot verify effective agent restrictions');
-    const docs = JSON.parse(cli(['debug', 'config', '--standalone'], overlay));
+    const docs = JSON.parse(restricted?.debug ?? cli(['debug', 'config', '--standalone'], overlay));
     assert(Array.isArray(docs) && docs.some(d => d.info?.warming === false && d.info?.compaction?.auto === false &&
       equal(d.info?.policies, overlay.policies) &&
       ['title', 'summary', 'compaction'].every(id => d.info?.agents?.[id]?.disabled === true)), 'Cannot verify runtime policies');

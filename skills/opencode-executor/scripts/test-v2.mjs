@@ -193,13 +193,13 @@ test('V2 usage is session-bound, deduplicated and conservative about zeros/trunc
 });
 
 const nativeModel={id:'model',modelID:'upstream/model',providerID:'fixture',name:'Fixture',enabled:true,type:'chat',settings:{reasoningEffort:'medium'},capabilities:{tools:true,input:['text'],output:['text']},variants:[{id:'custom',settings:{reasoningEffort:'high',budgetTokens:9000}}],cost:[{input:1,output:2,cache:{read:0.1,write:0}}],limit:{context:20000,output:2000}};
-test('V2 metadata comes only from the CLI roster and effective custom variants, with full bindings',()=>{
+test('V2 metadata comes only from the CLI roster and effective custom variants, with full bindings',async()=>{
  const config={key:'PRIVATE_CONFIG_SENTINEL'},agent={id:'build',request:{headers:{},body:{}},permissions:[]};const seen=[];
  const response=data=>JSON.stringify({location:{directory:base},data});
  const cli=args=>{seen.push(args);switch(args.join(' ')){
   case '--version':return'opencode v2.2.2\n';case 'models --standalone':return'fixture/model\n';case 'debug config --standalone':return JSON.stringify([{type:'document',info:config}]);
   case 'api --standalone model.list':return response([nativeModel]);case 'api --standalone provider.list':return response([{id:'fixture',settings:{apiKey:'PRIVATE_PROVIDER_SENTINEL'}}]);case 'api --standalone agent.list':return response([agent]);default:throw Error('Unexpected command');}};
- const c=readCLIMetadata(base,parseModels,cli);const initial=initialAssessments(c.models,'v2-draft',null,{context_hash:'fixture'},c.agent);
+ const c=await readCLIMetadata(base,parseModels,cli);const initial=initialAssessments(c.models,'v2-draft',null,{context_hash:'fixture'},c.agent);
  const built=buildCatalog(base,c.models,initial.annotations,{kind:'opencode-cli',scope:'global',cli_version:c.version,captured_at:'2026-10-30T00:00:00Z',context_hash:'fixture',metadata_hash:digest(c.metadata)},c.agent);
  assert.equal(built.entries.length,0);assert.equal(built.unassessed.length,2);assert.deepEqual(built.unassessed.map(e=>e.variant),[null,'custom']);assert.equal(built.unassessed[0].rates.input,1000000);
  assert.doesNotMatch(JSON.stringify(built),/PRIVATE_(CONFIG|PROVIDER)_SENTINEL/);assert(seen.every(args=>!args.includes('run')&&!args.includes('--refresh')));

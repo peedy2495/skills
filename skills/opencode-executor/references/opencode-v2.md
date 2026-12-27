@@ -26,6 +26,10 @@ Recovery accepts only the final assistant message, including multiple native tex
 
 Normal routing reads stored JSON, compares catalog configuration/runtime binding and never discovers models. Migration does not refresh catalogs or grant approvals. Old CLI/config fingerprints block routed starts until a separately requested compatible catalog update. V2 metadata commands/retained assessment rules: [catalog-update.md](catalog-update.md).
 
+## Metadata on 2.6.7
+
+On 2.6.7, [models waits for plugin activation](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/cli/src/commands/handlers/models.ts) while a cold API read can return an incomplete list. Capture each configuration on its own [private stdio lease](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/cli/src/services/standalone.ts) with fresh credentials and loopback only. Read models before API metadata. Compare inventories and permissions, preserving trailing plugin denies. This release uses `generate_image` and [reads stdin](https://github.com/anomalyco/opencode/blob/v2.6.7/packages/cli/src/run/run.ts) despite omitting it from help. No execution transport changes.
+
 ## Verified interfaces
 
 Public release sources: [native run](https://github.com/anomalyco/opencode/blob/v2.2.2/packages/cli/src/run/run.ts), [event wait/reconciliation](https://github.com/anomalyco/opencode/blob/v2.2.2/packages/cli/src/run/noninteractive.ts), [server lease](https://github.com/anomalyco/opencode/blob/v2.2.2/packages/cli/src/services/standalone.ts), [environment binding](https://github.com/anomalyco/opencode/blob/v2.2.2/packages/cli/src/server-process.ts), [usage normalization](https://github.com/anomalyco/opencode/blob/v2.2.2/packages/core/src/session/usage.ts), [model schema](https://github.com/anomalyco/opencode/blob/v2.2.2/packages/schema/src/model.ts). [V2 CLI documentation](https://opencode.ai/v2/docs/cli/) describes standalone/service modes.

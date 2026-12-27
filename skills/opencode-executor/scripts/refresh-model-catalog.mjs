@@ -214,7 +214,7 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(fileURLToPath
     const previous = existsSync(target) ? catalog(JSON.parse(readFileSync(target, 'utf8'))) : null;
     // Version/metadata reads are administrative only; never inference.
     let before;
-    const captured = readCLIMetadata(root, parseModels, undefined, version => { before = contextHash(root, scope, version); });
+    const captured = await readCLIMetadata(root, parseModels, undefined, version => { before = contextHash(root, scope, version); });
     assert(before === contextHash(root, scope, captured.version), 'Configuration changed during catalog capture');
     const { models, agent, version } = captured;
     const source = { kind: 'opencode-cli', cli_version: version, captured_at: new Date().toISOString(), context_hash: before,

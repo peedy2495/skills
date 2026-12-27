@@ -53,7 +53,7 @@ export function executionOverlay(version, model, initial = {}) {
   assert(!['agent', 'permission', 'small_model', 'tools'].some(k => Object.hasOwn(config, k)), 'Migrate legacy inline OpenCode fields to V2 before execution');
   assert(config.agents === undefined || (config.agents && typeof config.agents === 'object' && !Array.isArray(config.agents)), 'Invalid V2 agents');
   assert(config.policies === undefined || Array.isArray(config.policies), 'Invalid V2 policies');
-  const forbidden = ['subagent', 'experimental_image_generate'];
+  const forbidden = ['subagent', identifyRuntime(version).version === '2.6.7' ? 'generate_image' : 'experimental_image_generate'];
   config.agents ??= {};
   const build = config.agents.build ?? {};
   assert(build && typeof build === 'object' && !Array.isArray(build), 'Invalid V2 build agent');
