@@ -1,9 +1,9 @@
 import { assistantText } from './assistant-text.mjs';
 import { assert, object } from './routing-schema.mjs';
 
-export function supervisorResult(stage, events) {
+export function supervisorResultText(stage, text) {
   try {
-    const result = JSON.parse(assistantText(events, { rejectErrors: true }));
+    const result = JSON.parse(text);
     object(result, ['status', 'summary']);
     const allowed = { dispatch: ['READY'], review: ['ACCEPT', 'REPAIR'], recheck: ['ACCEPT'] };
     assert(result.status === 'BLOCKED' || allowed[stage].includes(result.status));
@@ -12,4 +12,8 @@ export function supervisorResult(stage, events) {
   } catch {
     return null;
   }
+}
+
+export function supervisorResult(stage, events) {
+  return supervisorResultText(stage, assistantText(events, { rejectErrors: true }));
 }

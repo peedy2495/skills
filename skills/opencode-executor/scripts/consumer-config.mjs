@@ -59,7 +59,8 @@ export function sharedPolicy(g, c, local = null, root = '.') {
     allowed_combinations: refs(candidates.filter(e => ['free', 'go'].includes(e.billing) || emergencyApproved(e, emergency))),
     default_go: refs(candidates.filter(e => e.billing === 'go')), specialists: [] };
   if (!local) return p;
-  object(local, ['schema_version'], Object.keys(p).filter(k => k !== 'schema_version'));
+  object(local, ['schema_version'], ['first', ...Object.keys(p).filter(k => k !== 'schema_version')]);
+  if (local.first !== undefined) p.first = local.first;
   assert(local.schema_version === 1 && (local.enabled === undefined || local.enabled === true), 'A project cannot bypass shared routing');
   assert(local.catalog === undefined || local.catalog === 'global', 'A project cannot replace the shared catalog');
   if (local.emergency_families !== undefined) {

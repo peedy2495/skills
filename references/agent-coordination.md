@@ -131,7 +131,7 @@ Do not install services, modify hooks or send callbacks during discovery.
 
 | Tool ID | Role / primary reference |
 | --- | --- |
-| `t3code` | Follow the [T3 coordination policy](t3code.md#coordination-policy) for host-managed jobs and workflows. |
+| `t3code` | Follow the [T3 coordination policy](t3code.md#coordination-policy) before delegation. |
 | `herdr`, `herdr-triggers` | [Herdr](https://github.com/herdrdev/herdr) and [cantona/herdr-triggers](https://github.com/cantona/herdr-triggers): terminal regex triggers; its default screen polling is outside AI. A matching terminal string is not authoritative job completion or permission to answer approval prompts. |
 | `agenthook-danielbbarcelos` | [danielbbarcelos/agenthook](https://github.com/danielbbarcelos/agenthook): webhook-triggered coding runner with per-job isolation and callbacks. Execution/deliverable authorization is separate from discovery. |
 | `agenthook-skyfallsin` | [skyfallsin/agenthook](https://github.com/skyfallsin/agenthook): authenticated agent inbox. Subscriptions are one-shot by default; topics deliver to one listener rather than broadcast. Use distinct run correlation. |

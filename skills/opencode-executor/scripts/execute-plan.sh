@@ -19,15 +19,18 @@ explicit_selection=false
 stage=single
 source_hash=''
 supervisor=false
+checkpoint=''
+route_checkpoint_prompt=''
 original_plan="$plan"
 
 fail() { printf 'Executor: %s\n' "$2" >&2; exit "$1"; }
 # Only CLI children inherit the marker. The parent still owns stages and retries.
 [[ -z "${SKILLS_EXECUTOR_ACTIVE:-}" ]] || fail 65 'Nested executor invocation denied.'
 usage() {
-  printf '%s\n' 'Usage: execute-plan.sh [--batch] [--check] [--project path] [--model provider/model] [--effort minimal|low|medium|high|xhigh] [--allow-xhigh]' \
+  printf '%s\n' 'Usage: execute-plan.sh [--batch] [--check] [--project path] [--model provider/model] [--effort minimal|low|medium|high|xhigh] [--allow-xhigh] [--checkpoint path]' \
     'Runs the detailed .agents/PLAN.md with the consumer profile or explicit model/effort.' \
     '--check validates local prerequisites only; no model call or report write.' \
+    '--checkpoint resumes one reviewed partial checkpoint with a qualified Free routed worker or supervised stage.' \
     '--allow-xhigh requires an explicit user request recorded in .agents/PLAN.md.'
 }
 while (($#)); do
@@ -38,10 +41,18 @@ while (($#)); do
     --model) (($# >= 2)) || fail 64 '--model requires provider/model'; model="$2"; explicit_selection=true; shift 2 ;;
     --effort) (($# >= 2)) || fail 64 '--effort requires a value'; effort="$2"; explicit_selection=true; shift 2 ;;
     --allow-xhigh) allow_xhigh=true; shift ;;
+    --checkpoint) (($# >= 2)) || fail 64 '--checkpoint requires a path'; checkpoint="$2"; [[ -n "$checkpoint" ]] || fail 64 '--checkpoint requires a non-empty path'; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) fail 64 "Unknown argument: $1" ;;
   esac
 done
+if [[ -n "$checkpoint" ]]; then
+  [[ "$checkpoint" != *$'\n'* && "$checkpoint" != *$'\r'* ]] || fail 64 'Invalid checkpoint path'
+  [[ "$batch" == false ]] || fail 64 'Checkpoint resume does not support batch execution'
+  [[ "$check_only" == false ]] || fail 64 'Checkpoint resume does not support --check'
+  [[ -z "${SKILLS_PACKAGE_ID:-}" ]] || fail 64 'Checkpoint resume does not support package execution'
+  [[ "$explicit_selection" == false ]] || fail 64 'Checkpoint resume uses deterministic selection; remove CLI model/effort overrides'
+fi
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 readonly supervisor_contract="$script_dir/../references/supervisor-contract.md"
 readonly execution_contract="$script_dir/../references/execution-contract.md"
@@ -80,6 +91,16 @@ if [[ "$effort" == xhigh && "$allow_xhigh" != true ]]; then
   fail 64 'xhigh requires an explicit user request and --allow-xhigh'
 fi
 printf 'Repository: %s\nPlan: %s\nModel: %s\nEffort: %s\n' "$repo_root" "$plan" "$model" "$effort"
+fi
+checkpoint_stage=''
+if [[ -n "$checkpoint" ]]; then
+  [[ "$mode" == routed ]] || fail 64 'Checkpoint resume requires routed managed selection'
+  checkpoint_stage="$(node "$script_dir/route-plan.mjs" checkpoint-stage "$repo_root" "$checkpoint")" || fail 75 'Checkpoint does not match the current routed task or stage'
+  if [[ -n "$source_hash" ]]; then
+    [[ "$checkpoint_stage" != single ]] || fail 64 'Supervised checkpoint must match a supervised stage'
+  else
+    [[ "$checkpoint_stage" == single ]] || fail 64 'Checkpoint resume requires the matching supervised task'
+  fi
 fi
 # Build one deterministic handoff prompt. Stable executor rules and stable task skills
 # precede the changing plan so providers can reuse the longest possible prompt prefix.
@@ -255,6 +276,10 @@ case "$stage" in
     fi
     cat "$report" >> "$prompt_file" ;;
 esac
+if [[ -n "${route_checkpoint_prompt:-}" ]]; then
+  printf '\n' >> "$prompt_file"
+  cat -- "$route_checkpoint_prompt" >> "$prompt_file"
+fi
 status=0
 variant_args=()
 if [[ -n "$effort" ]]; then variant_args=(--variant "$effort"); fi
@@ -327,12 +352,33 @@ trap managed_cleanup EXIT
 run_stage() {
   previous=''
   for attempt in 0 1; do
-    selection="$(node "$script_dir/route-plan.mjs" admit "$repo_root" "$allow_xhigh" "$previous" "$stage" "$source_hash")" || fail 75 'No eligible budgeted start; inspect compact routing records'
-    managed_settled=false
-    mapfile -t selected <<< "$selection"
-    run_id="${selected[0]}"; model="${selected[1]}"; effort="${selected[2]:-}"
-    route_dir="$repo_root/artifacts/opencode/runs/$run_id"
-    route_overlay="$(node "$script_dir/route-plan.mjs" claim "$repo_root" "$run_id" "" "$stage" "$source_hash")" || fail 75 'Start authorization failed'
+    admit_checkpoint=''
+    if ((attempt == 0)) && [[ -n "${pending_checkpoint:-}" ]]; then admit_checkpoint="$pending_checkpoint"; fi
+    admit_free_only=false
+    reselect_done=false
+    while true; do
+      selection="$(node "$script_dir/route-plan.mjs" admit "$repo_root" "$allow_xhigh" "$previous" "$stage" "$source_hash" "$admit_checkpoint" "$admit_free_only")" || fail 75 'No eligible budgeted start; inspect compact routing records'
+      managed_settled=false
+      mapfile -t selected <<< "$selection"
+      run_id="${selected[0]}"; model="${selected[1]}"; effort="${selected[2]:-}"
+      route_dir="$repo_root/artifacts/opencode/runs/$run_id"
+      route_checkpoint_prompt=''
+      if [[ -n "$admit_checkpoint" ]]; then
+        [[ -f "$route_dir/checkpoint-prompt.txt" && -r "$route_dir/checkpoint-prompt.txt" && -s "$route_dir/checkpoint-prompt.txt" ]] || fail 75 'Checkpoint resume prompt missing; start blocked'
+        route_checkpoint_prompt="$route_dir/checkpoint-prompt.txt"
+      fi
+      claim_status=0
+      route_overlay="$(node "$script_dir/route-plan.mjs" claim "$repo_root" "$run_id" "" "$stage" "$source_hash")" || claim_status=$?
+      if ((claim_status == 76)); then
+        [[ "$reselect_done" == false ]] || fail 75 'Start paused after quota re-evaluation; no qualified Free start available'
+        reselect_done=true
+        admit_free_only=true
+        continue
+      fi
+      ((claim_status == 0)) || fail 75 'Start authorization failed'
+      pending_checkpoint=''
+      break
+    done
     if [[ "$stage" == single ]]; then printf 'Routing: run_id=%s model=%s variant=%s decision=%s/decision.json\n' "$run_id" "$model" "${effort:-<base>}" "$route_dir"; fi
     result=0
     # Keep errexit inside the execution subshell. Calling a function in an `||`
@@ -343,9 +389,13 @@ run_stage() {
     set -e
     outcome="$(node "$script_dir/route-plan.mjs" finish "$repo_root" "$run_id" "$result")" || fail 75 'Usage settlement failed; reservation retained'
     managed_settled=true
-    if ((result != 0 && attempt == 0)) && [[ "$outcome" == safe-technical-free-failure ]]; then
+    if ((result != 0 && attempt == 0)) && [[ "$outcome" == safe-technical-free-failure || "$outcome" == safe-go-quota-free-reselection ]]; then
       previous="$run_id"
-      printf 'Routing: safe technical Free failure; checking one authorized funded start.\n'
+      if [[ "$outcome" == safe-technical-free-failure ]]; then
+        printf 'Routing: safe technical Free failure; checking one authorized funded start.\n'
+      else
+        printf 'Routing: safe Go quota failure; checking one qualified Free start.\n'
+      fi
       continue
     fi
     if [[ "$outcome" == INVALID ]]; then fail 65 "Invalid usage or supervisor result. Inspect $route_dir privately."; fi
@@ -364,12 +414,32 @@ run_stage() {
   done
 }
 
+pending_checkpoint="$checkpoint"
 if [[ -z "$source_hash" ]]; then run_stage; exit 0; fi
+[[ -n "$checkpoint_stage" ]] || checkpoint_stage=dispatch
 package_dir="$(mktemp -d "$repo_root/artifacts/opencode/package.XXXXXXXX")"
 original_plan="$package_dir/approved.md"
 cp -- "$plan" "$original_plan"
 approved_scope="$(scope_hash)"
+if [[ -n "$checkpoint" ]]; then
+  recovery_output="$(node "$script_dir/route-plan.mjs" checkpoint-recovery "$repo_root" "$checkpoint")" || fail 75 'Checkpoint predecessor/recovery evidence is unavailable'
+  mapfile -t recovery <<< "$recovery_output"
+  [[ "${recovery[0]}" == "$checkpoint_stage" && "${recovery[1]}" =~ ^[a-f0-9-]+$ ]] || fail 75 'Checkpoint recovery identity changed'
+  if [[ "${recovery[2]}" != '-' ]]; then
+    advice="$repo_root/artifacts/opencode/runs/${recovery[2]}/result.json"
+    [[ -f "$advice" && -r "$advice" && -s "$advice" ]] || fail 75 'Checkpoint advisory result is missing'
+  fi
+  if [[ "${recovery[3]}" != '-' ]]; then
+    prior_report_source="$repo_root/artifacts/opencode/runs/${recovery[3]}/prior-report.md"
+    [[ -f "$prior_report_source" && -r "$prior_report_source" && -s "$prior_report_source" ]] || fail 75 'Checkpoint repair report evidence is missing'
+    prior_report="$package_dir/previous.md"
+    cp -- "$prior_report_source" "$prior_report"
+  fi
+fi
+started=false
 for stage in dispatch worker review repair recheck; do
+  if [[ "$started" == false && "$stage" != "$checkpoint_stage" ]]; then continue; fi
+  started=true
   case "$stage" in
     dispatch|review|recheck) supervisor=true ;;
     *) supervisor=false ;;
@@ -384,7 +454,10 @@ for stage in dispatch worker review repair recheck; do
     dispatch/READY) ;;
     review/REPAIR)
       prior_report="$package_dir/previous.md"
-      cp -- "$report" "$prior_report" ;;
+      cp -- "$report" "$prior_report"
+      # Stable reviewed evidence for an explicitly approved repair checkpoint;
+      # the package scratch directory itself is intentionally ephemeral.
+      cp -- "$prior_report" "$route_dir/prior-report.md" ;;
     review/ACCEPT|recheck/ACCEPT)
       printf 'state=completed stage=%s summary=%s report=%s\n' "$stage" "$advice" "$report"
       exit 0 ;;

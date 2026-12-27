@@ -91,7 +91,7 @@ test('all projects inherit one pool and automatic model selection; local files c
  assert.equal(first.b.enforcement, 'provider-only'); assert.equal(second.b.enforcement, 'provider-only');
  assert.equal(first.p.auto_fallback, true); assert.equal(first.p.allowed_combinations.length, 2);
  assert(!existsSync(join(a, '.agents/routing-policy.json')) && !existsSync(join(b, '.agents/budget.json')));
- for (const override of [{ enabled: false }, { credits: 'copied/credits.json' }, { minimum_score: 0 }, { reserve_multiplier: 0.5 }, { allow_provisional: 'true' }, { allowed_combinations: [{ model: 'another/paid', variant: null }] }]) {
+ for (const override of [{ first: 'paid' }, { first: false }, { first: null }, { enabled: false }, { credits: 'copied/credits.json' }, { minimum_score: 0 }, { reserve_multiplier: 0.5 }, { allow_provisional: 'true' }, { allowed_combinations: [{ model: 'another/paid', variant: null }] }]) {
   put(join(a, '.agents/routing-policy.json'), { schema_version: 1, ...override }); assert.throws(() => configuration(a));
  }
  put(join(a, '.agents/routing-policy.json'), { schema_version: 1, minimum_score: 2, auto_fallback: false, allowed_combinations: [{ model: 'fixture/free', variant: null }] });
@@ -155,12 +155,15 @@ test('admission and start refresh shared account observations; external usage an
  const f = await fixture(); let reads = 0;
  const options = percent => ({ funding: { fetch: fakeFetch(percent), codex: async () => { reads++; return codexSnapshot(); } } });
   const d = await admit(f.projects[0], false, null, options(0));
-  await assert.rejects(claim(f.projects[0], d.run_id, options(85)), /volume|quota/);
-  assert.equal(readState(f.projects[0], configuration(f.projects[0]).b).runs[d.run_id].state, 'admitted');
-  await claim(f.projects[0], d.run_id, options(0));
+  await assert.rejects(claim(f.projects[0], d.run_id, options(85)), error => error.code === 'credits_reselect' && error.released === true);
+  assert.equal(readState(f.projects[0], configuration(f.projects[0]).b).runs[d.run_id], undefined);
+  assert.equal(JSON.parse(readFileSync(f.file)).state.runs[d.run_id], undefined);
+  await assert.rejects(claim(f.projects[0], d.run_id, options(0)), /Start permission/);
+  const current = await admit(f.projects[0], false, null, options(0));
+  await claim(f.projects[0], current.run_id, options(0));
   await assert.rejects(admit(f.projects[1], false, null, options(0)));
-  assert.equal(reads, 3);
-  const pool = JSON.parse(readFileSync(f.file)); assert.equal(Object.keys(pool.state.runs).length, 1); assert.equal(pool.state.codex.status, 'ok');
+  assert.equal(reads, 5);
+  const pool = JSON.parse(readFileSync(f.file)); assert.deepEqual(Object.keys(pool.state.runs), [current.run_id]); assert.equal(pool.state.codex.status, 'ok');
 });
 
 test('failed account reads stay unknown; disabled funding or explicitly strict conversion rules cannot authorize Go', async () => {
@@ -181,17 +184,17 @@ test('documented Go limits use the published 20/50/100 percent windows and expir
  assert.deepEqual(documentedAllowances(Date.parse('2027-01-01T00:00:00Z')), {});
 });
 
-test('approved emergency families start with unknown scores, keep Free first, and never admit unrelated or explicitly unsuitable models', async () => {
+test('approved emergency families start with unknown scores, retain Free when Go is unaffordable, and never admit unrelated or explicitly unsuitable models', async () => {
  const unknown = model => { const e = entry(model, 'free'); for (const a of Object.values(e.assessment)) Object.assign(a, { score: null, basis: 'unknown' }); return e; };
  const free = unknown('opencode/deepseek-fixture-free'), paid = unknown('opencode-go/glm-fixture'); paid.billing = 'go'; paid.rates = entry('x', 'go').rates;
  const unrelated = unknown('opencode/unapproved-free');
  const f = await fixture([]); f.catalog.unassessed = [free, paid, unrelated];
  put(globalCatalogPath(), f.catalog);
  const exhausted = JSON.parse(readFileSync(f.file)); exhausted.billing.limit_micro_usd = 0; exhausted.billing.per_run_limit_micro_usd = 0; put(f.file, exhausted);
- const root = f.projects[0], d = await admit(root, false, null, funding(100));
+ const root = f.projects[0], d = await admit(root, false, null, funding(0));
  assert.equal(d.model, free.model); assert.equal(d.eligibility.qualification, 'user-approved-emergency');
  assert(Object.values(d.eligibility.assessments).every(a => a.score === null && a.basis === 'unknown'));
- await claim(root, d.run_id, funding(100));
+ await claim(root, d.run_id, funding(0));
  put(join(f.projects[1], '.agents/routing-policy.json'), { schema_version: 1, emergency_families: [] });
  assert.throws(() => select(configuration(f.projects[1]), { runs: {}, tasks: {} }, false), /No sufficiently/);
  free.assessment.tool_use = { score: 0, basis: 'observed', evidence: 'Fixture failure' }; f.catalog.unassessed = [free, unrelated];
@@ -239,6 +242,20 @@ test('Free starts ignore exhausted monetary caps but still obey token and specia
  assert.throws(() => checkBudget(s, b, { tokens: 100, credits: 0 }, 'specialist', free), /Specialist/);
 });
 
+test('project preference is isolated, bound to admission and cannot waive capacity checks', async () => {
+ for (const [first, usage, expected] of [['free', 0, 'free'], ['go', 0, 'go'], ['go', 89, 'free']]) {
+  const { projects:[a,b] } = await fixture([entry('fixture/free', 'free'), entry('opencode-go/fixture', 'go')]);
+  const policy = join(a, '.agents/routing-policy.json');
+  put(policy, { schema_version:1, first });
+  assert.equal(configuration(b).p.first, undefined);
+  const d = await admit(a, false, null, funding(usage));
+  assert.equal(d.billing, expected);
+  assert.equal(d.eligibility.first, first);
+  put(policy, { schema_version:1, first:first === 'go' ? 'free' : 'go' });
+  await assert.rejects(claim(a, d.run_id, funding(usage)), /changed/i);
+ }
+});
+
 test('a start admitted under the former ordering cannot reuse its old policy hash', async () => {
  const f = await fixture([entry('fixture/free', 'free')]), root = f.projects[0];
  const d = await admit(root, false, null, funding(0)), file = join(root, 'artifacts/opencode/budget/state.json');
@@ -256,11 +273,15 @@ test('missing or expired conversions permit token-priced Go starts but preserve 
  const a = await admit(f.projects[0], false, null, funding(0));
  assert.equal(a.billing, 'go'); assert.equal(a.shared_credits.volume_basis, 'token-price'); assert.equal(a.reservation.credits, 200);
  await assert.rejects(admit(f.projects[1], false, null, funding(0)));
- await assert.rejects(claim(f.projects[0], a.run_id, funding(100)));
- await claim(f.projects[0], a.run_id, funding(0));
- const directory = join(f.projects[0], 'artifacts/opencode/runs', a.run_id); mkdirSync(directory, { recursive: true });
+ await assert.rejects(claim(f.projects[0], a.run_id, funding(100)), error => error.code === 'credits_reselect' && error.released === true);
+ assert.equal(readState(f.projects[0], configuration(f.projects[0]).b).runs[a.run_id], undefined);
+ assert.equal(JSON.parse(readFileSync(f.file)).state.runs[a.run_id], undefined);
+ await assert.rejects(claim(f.projects[0], a.run_id, funding(0)), /Start permission/);
+ const current = await admit(f.projects[0], false, null, funding(0));
+ await claim(f.projects[0], current.run_id, funding(0));
+ const directory = join(f.projects[0], 'artifacts/opencode/runs', current.run_id); mkdirSync(directory, { recursive: true });
  writeFileSync(join(directory, 'events.jsonl'), JSON.stringify({ type: 'step_finish', part: { type: 'step-finish', id: 'step', tokens: { input: 10, output: 5, reasoning: 2, cache: { read: 3, write: 0 } } } }) + '\n');
- await finish(f.projects[0], a.run_id, 0);
+ await finish(f.projects[0], current.run_id, 0);
  const next = await admit(f.projects[1], false, null, funding(0)); assert.equal(next.shared_credits.volume_basis, 'token-price');
 });
 
@@ -384,12 +405,16 @@ test('unassessed Go supervisors remain role-specific and respect local restricti
   assert.equal(preview(cfg,'review').entry.model, id);
   assert.throws(() => select(forStage(cfg,'worker'), { runs: {} }, false, true, null, true));
   assert.throws(() => forStage(cfg,'review','changed'));
+  put(policy, { schema_version: 1, allowed_combinations: [] });
+  assert.throws(() => select(forStage(configuration(root),'dispatch'), { runs: {}, tasks: {} }, false, false, null, true), /No sufficiently qualified/);
   put(policy, { schema_version: 1, default_go: [] });
-  await assert.rejects(admit(root, false, null, { ...funding(0), stage: 'dispatch' }));
+  const restricted = select(forStage(configuration(root),'dispatch'), { runs: {}, tasks: {} }, false, false, null, true);
+  assert.equal(restricted.entry.billing, 'free'); assert.notEqual(restricted.entry.model, id);
   rmSync(policy);
   model.assessment.tool_use = { score: 0, basis: 'observed', evidence: 'Fixture rejection' };
   put(globalCatalogPath(), f.catalog);
-  await assert.rejects(admit(root, false, null, { ...funding(0), stage: 'dispatch' }));
+  const rejected = select(forStage(configuration(root),'dispatch'), { runs: {}, tasks: {} }, false, false, null, true);
+  assert.equal(rejected.entry.billing, 'free'); assert.notEqual(rejected.entry.model, id);
   model.assessment.tool_use = { score: null, basis: 'unknown', evidence: 'Fixture' };
   put(globalCatalogPath(), f.catalog);
   const low = await admit(f.projects[1], false, null, funding(100)); assert.equal(low.billing, 'free');
@@ -401,7 +426,7 @@ test('unassessed Go supervisors remain role-specific and respect local restricti
  }
 });
 
-test('C defaults to inherited per-stage estimates. Fresh tightest window gates qualified Free for both roles', async () => {
+test('C defaults to inherited per-stage estimates. Rolling preference gates qualified Free; hard windows still constrain Go', async () => {
  const f = await fixture([entry('fixture/free','free'), entry('opencode-go/glm-5.3','go')]);
  const root = f.projects[0], file = join(root,'.agents/executor-task.json'), task = JSON.parse(readFileSync(file));
  delete task.supervision; put(file, task);
@@ -409,15 +434,25 @@ test('C defaults to inherited per-stage estimates. Fresh tightest window gates q
  for (const stage of ['dispatch','worker','review','repair','recheck']) {
    const role = forStage(cfg, stage);
    assert.deepEqual(role.t.estimated_tokens, task.estimated_tokens);
-   for (const [percent, expected] of [[0,'go'], [89,'go'], [90,'free']]) {
-     const data = usage(0); data.usage.weekly.percent = percent;
+   for (const [percent, expected] of [[0,'go'], [88,'go'], [89,'free']]) {
+     const data = usage(0); data.usage.rolling.percent = percent;
      await withCredits(root, f.file, async shared => {
        await shared.refresh();
        const choice = select(role,{runs:{}},false,false,shared);
        assert.equal(choice.entry.billing,expected,stage);
+       for (const first of ['free', 'go']) {
+         const preferred = select({ ...role, p:{ ...role.p, first } }, { runs:{} }, false, false, shared);
+         assert.equal(preferred.entry.billing, first === 'free' ? 'free' : expected, stage);
+       }
        assert.equal(choice.go_headroom, 99 - percent);
+       assert.equal(choice.go_rolling_headroom, 99 - percent);
      }, {fetch: async () => ({ok:true,text:async()=>JSON.stringify(data)})});
    }
+   const weeklyBlocked = usage(0); weeklyBlocked.usage.weekly.percent = 100;
+   await withCredits(root, f.file, async shared => {
+     await shared.refresh();
+     assert.equal(select(role,{runs:{}},false,false,shared).entry.billing, 'free');
+   }, {fetch: async () => ({ok:true,text:async()=>JSON.stringify(weeklyBlocked)})});
  }
 });
 

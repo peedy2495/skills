@@ -4,8 +4,9 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSyn
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync, spawn } from 'node:child_process';
-import { catalog, digest, axes, phases, configuration, taskClass, scoreFromReview } from './routing-schema.mjs';
-import { select, contextHash, admit, claim, finish } from './route-plan.mjs';
+import { catalog, digest, axes, phases, configuration, taskClass, scoreFromReview, SELECTION_CONTRACT } from './routing-schema.mjs';
+import { select, contextHash, admit, claim, finish, checkpointHashes, repositoryHash } from './route-plan.mjs';
+import { sealCheckpoint, verifyCheckpoint, readCheckpoint } from './checkpoint.mjs';
 import { readState, checkBudget, totals, transaction } from './budget.mjs';
 import { collectUsage } from './collect-usage.mjs';
 import { parseModels, buildCatalog, cliBilling, publishCatalog, initialAssessments, enrichAssessments } from './refresh-model-catalog.mjs';
@@ -221,11 +222,16 @@ test('Go claim rechecks live usage and immutable configuration; preflight stays 
   const original = globalThis.fetch; globalThis.fetch = fakeUsage();
   try {
     const d = await admit(root);
-    globalThis.fetch = fakeUsage(usagePayload(95)); await assert.rejects(claim(root, d.run_id), /volume/);
-    assert.equal(state(root).runs[d.run_id].state, 'admitted'); assert.equal(f.get().state.runs[d.run_id].state, 'admitted');
+    globalThis.fetch = fakeUsage(usagePayload(95));
+    await assert.rejects(claim(root, d.run_id), e => e.code === 'credits_reselect' && e.released === true && e.free_only === true);
+    assert.equal(state(root).runs[d.run_id], undefined); assert.equal(f.get().state.runs[d.run_id], undefined);
+    assert.equal(state(root).tasks[d.task_id].active, null);
+    globalThis.fetch = fakeUsage();
+    const next = await admit(root);
     const data = f.get(); data.volume.max_percent.rolling = 99; writeFileSync(f.file, JSON.stringify(data));
-    globalThis.fetch = fakeUsage(); await assert.rejects(claim(root, d.run_id), /configuration changed/);
-    assert.equal(f.get().state.runs[d.run_id].state, 'admitted');
+    globalThis.fetch = fakeUsage(); await assert.rejects(claim(root, next.run_id), /configuration changed/);
+    assert.equal(f.get().state.runs[next.run_id].state, 'admitted');
+    assert.equal(state(root).runs[next.run_id].state, 'admitted');
   } finally { globalThis.fetch = original; }
 });
 test('Free execution tolerates unavailable usage; fallback cannot bypass failed volume admission', async () => {
@@ -400,22 +406,19 @@ test('enabled quota wait releases accounting locks, performs no polling and re-a
     assert.equal(calls(root).length, 0);
   } finally { globalThis.fetch = original; }
 });
-test('waiting at claim retains the same model, variant, reservation and single-use entitlement', async () => {
-  const f = sharedFixture(), root = fixture(), start = Date.now(); let clock = start, requests = 0;
+test('claim-time quota failure releases the admitted reservation for Free reselection without a start', async () => {
+  const f = sharedFixture(), root = fixture(), start = Date.now(); let requests = 0;
   f.value.volume.wait_for_reset = true; f.put(); attachShared(root, f);
   const original = globalThis.fetch;
   globalThis.fetch = async (...args) => { requests++; return fakeUsage(usagePayload(requests === 2 ? 99 : 0, start + requests * 10000))(...args); };
   try {
-    const d = await admit(root), result = await claim(root, d.run_id, {
-      now: () => clock, sleep: async ms => { clock += ms; },
-      onWait: record => {
-        assert.equal(record.run_id, d.run_id); assert.equal(state(root).runs[d.run_id].state, 'admitted');
-        assert.equal(f.get().state.runs[d.run_id].state, 'admitted');
-        assert.equal(totals(state(root)).all.credits, d.reservation.credits); assert.equal(state(root).tasks[d.task_id].fallbacks, 0);
-      }
-    });
-    assert.equal(requests, 3); assert.deepEqual(result, d); assert.equal(state(root).runs[d.run_id].state, 'started');
-    await assert.rejects(claim(root, d.run_id), /already used/); assert.equal(calls(root).length, 0);
+    const d = await admit(root);
+    await assert.rejects(claim(root, d.run_id), e => e.code === 'credits_reselect' && e.released === true && e.free_only === true);
+    assert.equal(requests, 2);
+    assert.equal(state(root).runs[d.run_id], undefined); assert.equal(f.get().state.runs[d.run_id], undefined);
+    assert.equal(state(root).tasks[d.task_id].active, null);
+    assert.equal(totals(state(root)).all.credits, 0);
+    assert.equal(calls(root).length, 0);
   } finally { globalThis.fetch = original; }
 });
 test('workspace or shared configuration changes while waiting require supervision, without a start', async () => {
@@ -474,6 +477,213 @@ globalThis.fetch = async (url, options) => {
     assert.equal(JSON.parse(readFileSync(join(root, 'artifacts/opencode/credit-wait.json'))).status, 'released');
     assert.equal(existsSync(join(root, 'artifacts/opencode/workspace.lock')), false);
     assert.doesNotMatch(result.stdout + result.stderr, /PRIVATE_USAGE_KEY/);
+  }
+});
+
+test('local first ranks eligible workers without bypassing restrictions or Free-only recovery', () => {
+  const root = fixture(), { p } = configuration(root);
+  for (const first of ['go', 'free']) {
+    save(root, '.agents/routing-policy.json', { ...p, first });
+    const cfg = configuration(root);
+    assert.equal(select(cfg, state(root), false).entry.billing, first);
+    assert.equal(select(cfg, state(root), false, false, null, false, { onlyFree:true }).entry.billing, 'free');
+    cfg.p.allowed_combinations = cfg.c.entries.filter(e => e.billing !== first);
+    assert.notEqual(select(cfg, state(root), false).entry.billing, first);
+  }
+  save(root, '.agents/routing-policy.json', { ...p, first:'auto' });
+  assert.throws(() => configuration(root), /free or go/);
+});
+
+test('rolling short-window headroom selects Go above 10% and qualified Free at or below it; other windows stay hard', async () => {
+  const f = sharedFixture(), root = fixture(); attachShared(root, f, false);
+  // Isolate the rolling preference from reserve/limit arithmetic so the exact
+  // threshold is observable: headroom = 100 - rolling percent - 1 margin.
+  f.value.volume.max_percent.rolling = 100; f.value.volume.reserves_percent = { repair: 0, validation: 0 };
+  f.value.volume.allowances['opencode-go/fixture'].limits_micro_usd = { rolling: 1000000, weekly: 1000000, monthly: 1000000 };
+  f.put();
+  for (const [rolling, weekly, monthly, expected] of [[0, 0, 0, 'opencode-go/fixture'], [88, 0, 0, 'opencode-go/fixture'],
+    [89, 0, 0, 'fixture/free'], [0, 100, 0, 'fixture/free'], [0, 0, 100, 'fixture/free']]) {
+    const payload = usagePayload(0); payload.usage.rolling.percent = rolling;
+    payload.usage.weekly.percent = weekly; payload.usage.monthly.percent = monthly;
+    await withCredits(root, f.file, async shared => {
+      await shared.refresh();
+      const choice = select(configuration(root), state(root), false, false, shared);
+      assert.equal(choice.entry.model, expected, JSON.stringify({ rolling, weekly, monthly }));
+      assert.equal(choice.go_rolling_headroom, 99 - rolling);
+    }, { fetch: fakeUsage(payload) });
+  }
+});
+test('below-threshold Go pauses safely unless a projected rolling reset can clear the preference', async () => {
+  for (const kind of ['paused', 'waitable', 'projection-insufficient']) {
+    const f = sharedFixture(), root = fixture(), reset = Date.now() + 60000;
+    attachShared(root, f, true);
+    f.value.volume.max_percent.rolling = 100;
+    f.value.volume.reserves_percent = kind === 'projection-insufficient'
+      ? { repair: 50, validation: 40 } : { repair: 0, validation: 0 };
+    f.value.volume.allowances['opencode-go/fixture'].limits_micro_usd = { rolling: 1000000, weekly: 1000000, monthly: 1000000 };
+    f.value.volume.wait_for_reset = kind !== 'paused'; f.put();
+    const payload = usagePayload(kind === 'projection-insufficient' ? 0 : 90, reset);
+    await withCredits(root, f.file, async shared => {
+      await shared.refresh();
+      assert.throws(() => select(configuration(root), state(root), false, false, shared), e => {
+        assert.equal(e.safe, true);
+        if (kind === 'waitable') {
+          assert.equal(e.code, 'credits_wait'); assert.equal(e.wait_for_reset, true);
+          assert.equal(e.retry_at, new Date(reset + 1000).toISOString());
+          assert.deepEqual(e.blocking_windows, ['rolling']); assert.equal(e.projected_rolling_headroom, 99);
+        } else {
+          assert.equal(e.code, 'credits_paused'); assert.equal(e.wait_for_reset, false);
+          assert.equal(e.projected_rolling_headroom, kind === 'paused' ? 99 : 9);
+        }
+        return true;
+      });
+    }, { fetch: fakeUsage(payload) });
+  }
+});
+test('admission refresh failure selects a qualified Free route without inventing Go capacity', async () => {
+  const f = sharedFixture(), root = fixture(); attachShared(root, f, false);
+  rmSync(join(f.directory, '.env'));
+  const original = globalThis.fetch; globalThis.fetch = fakeUsage();
+  try {
+    const d = await admit(root);
+    assert.equal(d.billing, 'free'); assert.equal(d.model, 'fixture/free');
+    assert.equal(d.eligibility.go_rolling_headroom_percent, null);
+    assert.equal(Object.keys(state(root).runs).length, 1);
+  } finally { globalThis.fetch = original; }
+});
+test('structured Go quota failure admits exactly one qualified Free reselection and never replays it', async () => {
+  const f = sharedFixture(), root = fixture(); attachShared(root, f, false);
+  const original = globalThis.fetch; globalThis.fetch = fakeUsage(usagePayload(0));
+  try {
+    const d = await admit(root); assert.equal(d.billing, 'go');
+    await claim(root, d.run_id);
+    const cfg = configuration(root);
+    await transaction(root, cfg.b, s => {
+      const r = s.runs[d.run_id];
+      r.state = 'finished';
+      r.outcome = { exit: 42, workspace_unchanged: true, workspace_after: r.decision.workspace_hash, report_after: null,
+        fallback_safe: false, quota_reselect_safe: true, quota_failure: 'go', quota_before_work: true, complete: true };
+      s.tasks[d.task_id].active = null;
+    });
+    const next = await admit(root, false, d.run_id);
+    assert.equal(next.billing, 'free'); assert.equal(next.model, 'fixture/free');
+    assert.equal(next.phase, 'fallback'); assert.equal(next.fallback_from, null);
+    assert.equal(next.quota_reselect_from, d.run_id);
+    assert.equal(state(root).tasks[d.task_id].go_reselects, 1);
+    assert.equal(state(root).tasks[d.task_id].fallbacks, 0);
+    await transaction(root, cfg.b, s => { s.tasks[d.task_id].active = null; });
+    await assert.rejects(admit(root, false, d.run_id), /unavailable|already consumed/);
+  } finally { globalThis.fetch = original; }
+});
+test('starts without the current selection contract fail closed before execution', async () => {
+  const root = fixture(), d = await admit(root), cfg = configuration(root);
+  await transaction(root, cfg.b, s => {
+    delete s.runs[d.run_id].decision.selection_contract;
+    s.runs[d.run_id].decision_hash = digest(s.runs[d.run_id].decision);
+  });
+  await assert.rejects(claim(root, d.run_id), /selection contract/);
+  assert.equal(state(root).runs[d.run_id].state, 'admitted');
+});
+
+function checkpointFixture(root, overrides = {}) {
+  const cfg = configuration(root), hashes = checkpointHashes(root, { cfg });
+  const value = sealCheckpoint({
+    schema_version: 1, checkpoint_id: 'cp-fixture-1', task_id: cfg.t.task_id,
+    source_run_id: 'source-run-1', source_model: 'fixture/go', hashes,
+    outcome: { status: 'PARTIAL', error_type: null,
+      known_checks: [{ name: 'fixture check', status: 'passed', evidence: 'Fixture evidence' }] },
+    completed_tasks: ['completed fixture work'], remaining_tasks: ['remaining fixture work'],
+    uncertain_effects: [], ownership: { repository_hash: repositoryHash(root), owner: 'fixture-owner', paths: ['user.txt'] },
+    ...overrides
+  }, { reviewer: 'fixture-reviewer', approved_at: '2026-12-19T00:00:00Z' });
+  return { cfg, cp: value };
+}
+function checkpointPrior(cp, overrides = {}) {
+  return { state: 'finished', decision: { task_id: cp.task_id, run_id: cp.source_run_id, model: cp.source_model,
+    selection_contract: SELECTION_CONTRACT }, outcome: { exit: 42, error_type: null, complete: true }, ...overrides };
+}
+async function checkpointSource(root, cfg, cp) {
+  await transaction(root, cfg.b, s => {
+    const decision = { run_id: cp.source_run_id, task_id: cp.task_id, model: cp.source_model, variant: null,
+      workspace_hash: cp.hashes.workspace, plan_hash: cp.hashes.plan, task_hash: cp.hashes.task,
+      billing: 'go', phase: 'implementation', reservation: { tokens: 0, credits: 0 }, selection_contract: SELECTION_CONTRACT };
+    s.runs[cp.source_run_id] = { decision, decision_hash: digest(decision), state: 'finished',
+      outcome: { exit: 42, error_type: null, complete: true, usage: { tokens: 0, credits: 0 },
+        workspace_after: cp.hashes.workspace, report_after: null } };
+  });
+}
+test('reviewed checkpoint verification binds exact hashes, ownership, approval and source outcome', () => {
+  const root = fixture(), { cfg, cp } = checkpointFixture(root);
+  const context = { repository_hash: repositoryHash(root), task_id: cfg.t.task_id, hashes: cp.hashes, prior: checkpointPrior(cp) };
+  const verified = verifyCheckpoint(cp, context);
+  assert.equal(verified.checkpoint_hash, cp.checkpoint_hash);
+  assert.deepEqual(verified.resume.completed_tasks, ['completed fixture work']);
+  assert.deepEqual(verified.resume.remaining_tasks, ['remaining fixture work']);
+  assert.equal(verified.resume.approval.reviewer, 'fixture-reviewer');
+  assert.equal(verified.resume.ownership.owner, 'fixture-owner');
+  assert.throws(() => verifyCheckpoint(cp, { ...context, repository_hash: digest('other repository') }), e => e.code === 'checkpoint_unmatched');
+  assert.throws(() => verifyCheckpoint(cp, { ...context, task_id: 'other-task' }), e => e.code === 'checkpoint_unmatched');
+  assert.throws(() => verifyCheckpoint(cp, { ...context, hashes: { ...cp.hashes, workspace: digest('other workspace') } }), e => e.code === 'checkpoint_unmatched');
+  assert.throws(() => verifyCheckpoint(cp, { ...context, consumed: [cp.checkpoint_hash] }), e => e.code === 'checkpoint_replayed');
+  assert.throws(() => verifyCheckpoint(cp, { ...context, consumed: [cp.checkpoint_id] }), e => e.code === 'checkpoint_replayed');
+  assert.throws(() => verifyCheckpoint(cp, { ...context, prior: null }), e => e.code === 'checkpoint_unmatched');
+  assert.throws(() => verifyCheckpoint(cp, { ...context, prior: checkpointPrior(cp, { outcome: { exit: 0, error_type: null, complete: true } }) }), e => e.code === 'checkpoint_unmatched');
+  assert.throws(() => verifyCheckpoint(cp, { ...context, prior: checkpointPrior(cp, { outcome: { exit: 42, error_type: null, complete: false } }) }), e => e.code === 'checkpoint_unmatched');
+  assert.throws(() => verifyCheckpoint(cp, { ...context, prior: checkpointPrior(cp, { decision: { task_id: cp.task_id, run_id: cp.source_run_id, model: cp.source_model } }) }), e => e.code === 'checkpoint_unmatched');
+});
+test('checkpoint uncertainty, tampering and unsafe files fail closed as safe contract errors', () => {
+  const root = fixture(), { cfg, cp } = checkpointFixture(root, { uncertain_effects: ['possible external write'] });
+  const context = { repository_hash: repositoryHash(root), task_id: cfg.t.task_id, hashes: cp.hashes, prior: checkpointPrior(cp) };
+  assert.throws(() => verifyCheckpoint(cp, context), e => e.code === 'checkpoint_uncertain');
+  const tampered = structuredClone(cp); tampered.approval.reviewer = '';
+  assert.throws(() => verifyCheckpoint(tampered, context), e => e.code === 'checkpoint_invalid');
+  const wrongHash = structuredClone(cp); wrongHash.checkpoint_hash = digest('other');
+  assert.throws(() => verifyCheckpoint(wrongHash, context), e => e.code === 'checkpoint_invalid');
+  const directory = join(root, 'artifacts/opencode/checkpoints'); mkdirSync(directory, { recursive: true });
+  const file = join(directory, 'checkpoint.json'); writeFileSync(file, JSON.stringify(cp));
+  assert.equal(readCheckpoint(root, 'artifacts/opencode/checkpoints/checkpoint.json').checkpoint_id, cp.checkpoint_id);
+  assert.throws(() => readCheckpoint(root, '../checkpoint.json'), e => e.code === 'checkpoint_invalid');
+  const link = join(directory, 'link.json'); symlinkSync(file, link);
+  assert.throws(() => readCheckpoint(root, 'artifacts/opencode/checkpoints/link.json'), e => e.code === 'checkpoint_invalid');
+});
+test('reviewed checkpoint resume admits and claims one Free worker, records the ledger and rejects replay', async () => {
+  const root = fixture(), { cfg, cp } = checkpointFixture(root);
+  await checkpointSource(root, cfg, cp);
+  const directory = join(root, 'artifacts/opencode/checkpoints'); mkdirSync(directory, { recursive: true });
+  const reference = 'artifacts/opencode/checkpoints/reviewed.json';
+  writeFileSync(join(root, reference), JSON.stringify(cp));
+  const d = await admit(root, false, null, { checkpoint: reference });
+  assert.equal(d.billing, 'free'); assert.equal(d.model, 'fixture/free'); assert.equal(d.phase, 'implementation');
+  assert.equal(d.checkpoint.checkpoint_hash, cp.checkpoint_hash);
+  assert.equal(d.checkpoint.source_run_id, cp.source_run_id);
+  assert.equal(d.checkpoint.prompt_path, `artifacts/opencode/runs/${d.run_id}/checkpoint-prompt.txt`);
+  const prompt = readFileSync(join(root, d.checkpoint.prompt_path), 'utf8');
+  assert.match(prompt, /completed fixture work/); assert.match(prompt, /remaining fixture work/);
+  assert.match(prompt, /preserve as done; never repeat or replay/);
+  assert.equal(digest(prompt), d.checkpoint.prompt_hash);
+  await claim(root, d.run_id);
+  const ledger = state(root).checkpoints[cp.checkpoint_hash];
+  assert.equal(ledger.run_id, d.run_id); assert.equal(ledger.decision_hash, state(root).runs[d.run_id].decision_hash);
+  const runDirectory = join(root, 'artifacts/opencode/runs', d.run_id);
+  writeFileSync(join(runDirectory, 'events.jsonl'), '');
+  await finish(root, d.run_id, 1);
+  await assert.rejects(admit(root, false, null, { checkpoint: reference }), e => e.code === 'checkpoint_replayed');
+});
+test('oversized checkpoint resume prompts fail closed before writing an admission', async () => {
+  const root = fixture(), completed = Array.from({ length: 1000 }, (_, i) => `${i}-` + 'c'.repeat(496));
+  const { cfg, cp } = checkpointFixture(root, { checkpoint_id: 'cp-large-1', completed_tasks: completed });
+  await checkpointSource(root, cfg, cp);
+  const directory = join(root, 'artifacts/opencode/checkpoints'); mkdirSync(directory, { recursive: true });
+  const reference = 'artifacts/opencode/checkpoints/large.json';
+  writeFileSync(join(root, reference), JSON.stringify(cp));
+  await assert.rejects(admit(root, false, null, { checkpoint: reference }), e => e.code === 'checkpoint_invalid');
+  assert.equal(Object.keys(state(root).runs).length, 1);
+});
+test('checkpoint CLI use is restricted to one routed single worker', () => {
+  for (const extra of [['--checkpoint', ''], ['--checkpoint', 'reviewed.json', '--batch'],
+    ['--checkpoint', 'reviewed.json', '--check'], ['--checkpoint', 'reviewed.json', '--model', 'fixture/go']]) {
+    const root = fixture(), result = run(root, 'success', extra);
+    assert.equal(result.status, 64, result.stdout + result.stderr); assert.equal(calls(root).length, 0);
   }
 });
 
@@ -571,8 +781,10 @@ test('budget is checked again when consuming admission after another execution o
     const decision = { phase: 'implementation', reservation: { tokens: 1, credits: 0 } };
     s.runs.other = { decision, decision_hash: digest(decision), state: 'finished', outcome: { usage: { tokens: 9900, credits: 0 } } };
   });
-  await assert.rejects(claim(root, d.run_id), /budget|reserves/i);
-  assert.equal(state(root).runs[d.run_id].state, 'admitted');
+  await assert.rejects(claim(root, d.run_id), e => e.code === 'credits_reselect' && e.released === true);
+  assert.equal(state(root).runs[d.run_id], undefined);
+  assert.equal(state(root).tasks[d.task_id].active, null);
+  assert.equal(state(root).runs.other.state, 'finished');
 });
 test('fallback counter and second reservation commit together under concurrent requests', async () => {
   const root = fixture(), d = await admit(root); await claim(root, d.run_id);

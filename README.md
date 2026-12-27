@@ -56,7 +56,17 @@ Direct work needs no executor profile. For delegation create secret-free consume
 {"instructions":["AGENTS.md"]}
 ```
 
-List exact existing consumer Markdown constraints; resolve applicable ancestor/nested rules explicitly through project-owned files. Empty instructions only when the plan supplies all constraints. Domain skills live under consumer `.agents/skills/`; this library never creates them. Invalid fields/traversal/external profile links fail closed. Shared routing favors qualified Go performance per cost and switches to qualified Free at low headroom. New shared configurations allow provisional evidence. Existing stricter permissions persist. Paid Console emergency starts require a shared monetary cap; Go uses the existing subscription. Local restrictions cannot enlarge provider capacity. Existing manual profiles remain compatible without shared setup.
+List exact existing consumer Markdown constraints; resolve applicable ancestor/nested rules explicitly through project-owned files. Empty instructions only when the plan supplies all constraints. Domain skills live under consumer `.agents/skills/`; this library never creates them. Invalid fields/traversal/external profile links fail closed. Shared routing defaults to Go when capacity permits. New shared configurations allow provisional evidence. Existing stricter permissions persist. Paid Console emergency starts require a shared monetary cap; Go uses the existing subscription. Local restrictions cannot enlarge provider capacity. Existing manual profiles remain compatible without shared setup.
+
+### Project model preference
+
+With shared routing, set `first` in the consumer’s `.agents/routing-policy.json`. Merge it into any existing policy, preserving restrictions.
+
+```json
+{"schema_version":1,"first":"free"}
+```
+
+Use `"free"` to prefer qualified Free models or `"go"` to prefer eligible Go subscription models. Omit the field for the existing default. The [selection rules](skills/opencode-executor/references/model-routing.md) apply to supervisors and workers. A preference grants no spending permission.
 
 Managed tasks default to **C** including existing task files. Each supervisor and worker invocation has independent budget checks. See [task fields and workflow selection](skills/opencode-executor/references/routing-task.md) for estimates, single-worker mode B and serial batches. [Host guidance](SKILL.md) defines the narrow direct-work exception, GPT main planning in the current thread at the manually selected effort, and final acceptance. The runner cannot change host models or effort or read host token totals. [Attributed usage](skills/opencode-executor/references/workflow-usage.md) supports local comparisons without inferring savings from account windows.
 

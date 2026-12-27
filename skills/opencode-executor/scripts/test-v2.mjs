@@ -8,6 +8,8 @@ import { adapterBinding, runtimeVersion, executionOverlay } from './opencode-run
 import { readCLIMetadata, normalizeV2Models } from './read-cli-metadata.mjs';
 import { parseModels, buildCatalog, initialAssessments } from './refresh-model-catalog.mjs';
 import { axes, digest } from './routing-schema.mjs';
+import { repositoryHash } from './route-plan.mjs';
+import { sealCheckpoint } from './checkpoint.mjs';
 import { collectUsage } from './collect-usage.mjs';
 
 const scripts=fileURLToPath(new URL('.',import.meta.url));
@@ -30,6 +32,9 @@ if(parts[0]==='fixture/free'&&process.env.V2_TEST_FAILURE){
  if(process.env.V2_TEST_FAILURE==='tool')emit({type:'tool_use',part:{type:'tool',id:'tool',tool:'shell'}});
  const type=process.env.V2_TEST_FAILURE==='quota'?'provider.free-limit':'provider.internal';
  emit({type:'error',error:{type,status:503,message:'PRIVATE_V2_ERROR'}});process.exit(42);
+}
+if(process.env.V2_TEST_GO_QUOTA&&parts[0].startsWith('opencode-go/')){
+ emit({type:'error',error:{type:'provider.go-limit',status:429,retryAfterMs:1000}});process.exit(42);
 }
 if(prompt.startsWith('# OpenCode supervisor')){
  const dispatch=prompt.includes('# Dispatch'), last=prompt.includes('Final review.');
@@ -177,6 +182,13 @@ test('V2 usage is session-bound, deduplicated and conservative about zeros/trunc
  const zero=structuredClone(finish);zero.part.tokens={input:0,output:0,reasoning:0,cache:{read:0,write:0}};assert.equal(check([zero]).usage.tokens,null);assert.equal(check([finish,{...zero,part:{...zero.part,id:'second'}}]).usage.tokens,null);
  const error={type:'error',sessionID:'ses_a',error:{type:'provider.internal',status:503,message:'private'}};
  assert.equal(check([error]).before_work,true);assert.equal(check([error]).session_id,'ses_a');assert.equal(check([{...error,error:{type:'provider.go-limit',status:429,retryAfterMs:3000}}]).retry_after_ms,3000);assert.equal(check([{...error,error:{type:'provider.go-limit',status:429}},error]).before_work,false);
+ const goLimit=check([{...error,error:{type:'provider.go-limit',status:429}}]);assert.equal(goLimit.quota_failure,'go');assert.equal(goLimit.quota_before_work,true);assert.equal(goLimit.complete,true);
+ const freeLimit=check([{...error,error:{type:'provider.free-limit',status:429}}]);assert.equal(freeLimit.quota_failure,'free');assert.equal(freeLimit.quota_before_work,true);
+ assert.equal(check([{...error,error:{type:'provider.go-limit',status:429}},{...error,error:{type:'provider.free-limit',status:429}}]).quota_failure,null);
+ assert.equal(check([finish,{...error,error:{type:'provider.go-limit',status:429}}]).quota_failure,'go');assert.equal(check([finish,{...error,error:{type:'provider.go-limit',status:429}}]).quota_before_work,false);
+ const afterText=check([{type:'text',sessionID:'ses_a',part:{type:'text',id:'t',messageID:'m',text:'PRIVATE_TEXT'}},{...error,error:{type:'provider.go-limit',status:429}}]);
+ assert.equal(afterText.quota_failure,'go');assert.equal(afterText.quota_before_work,false);
+ assert.equal(check([{...error,error:{type:'provider.internal',status:503}},{...error,error:{type:'provider.go-limit',status:429}}]).quota_failure,null);
  assert.equal(check([finish,error]).before_work,false);writeFileSync(file,JSON.stringify(finish));assert.equal(collectUsage(file,entry,'2.2.2').usage.tokens,null);
 });
 
@@ -333,10 +345,47 @@ test('supervision stops on bad decisions, mutation, second repair or unavailable
   }
 });
 
+test('a technical failure after Go quota reselection never restarts Go', () => {
+  const f = supervised(), result = f.run([], { V2_TEST_GO_QUOTA: '1', V2_TEST_FAILURE: 'technical' });
+  assert.notEqual(result.status, 0);
+  assert.deepEqual(f.calls().map(c => c.model), ['opencode-go/glm-5.3', 'fixture/free']);
+  assert.equal(f.runs()[1].outcome.fallback_safe, false);
+});
+
+test('V2 structured Go quota failure reselects one qualified Free start per supervised stage without replaying Go', () => {
+  const f = supervised(), result = f.run([], { V2_TEST_GO_QUOTA: '1' });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const runs = f.runs();
+  assert.deepEqual(runs.map(r => r.decision.stage), ['dispatch', 'dispatch', 'worker', 'review', 'review']);
+  assert.deepEqual(runs.map(r => r.decision.billing), ['go', 'free', 'free', 'go', 'free']);
+  assert.deepEqual(f.calls().map(c => c.model), ['opencode-go/glm-5.3', 'fixture/free', 'fixture/free', 'opencode-go/glm-5.3', 'fixture/free']);
+  for (const [failed, resumed] of [[0, 1], [3, 4]]) {
+    assert.equal(runs[failed].outcome.quota_reselect_safe, true);
+    assert.equal(runs[failed].outcome.quota_failure, 'go');
+    assert.equal(runs[failed].outcome.quota_before_work, true);
+    assert.equal(runs[failed].outcome.complete, true);
+    assert.equal(runs[resumed].decision.quota_reselect_from, runs[failed].decision.run_id);
+    assert.equal(runs[resumed].decision.fallback_from, null);
+    assert.equal(runs[resumed].decision.phase, 'fallback');
+    assert.equal(runs[resumed].decision.checkpoint, undefined);
+  }
+  const state = JSON.parse(readFileSync(join(f.root, 'artifacts/opencode/budget/state.json')));
+  assert.equal(state.tasks[runs[0].decision.task_id].go_reselects, 1);
+  assert.equal(state.tasks[runs[3].decision.task_id].go_reselects, 1);
+  assert.equal(Object.values(state.tasks).reduce((n, t) => n + (t.fallbacks ?? 0), 0), 0);
+  assert.equal(Object.keys(state.checkpoints ?? {}).length, 0);
+  assert.match(result.stdout, /state=completed stage=review/);
+});
+
 test('supervision preflight rejects malformed estimates and project exclusions before execution', () => {
   const f = supervised();
   f.edit('routing-policy', p => { p.default_go = []; });
+  const free = f.run(['--check']);
+  assert.equal(free.status, 0, free.stderr);
+  assert.match(free.stdout, /fixture\/free/);
+  f.edit('routing-policy', p => { p.allowed_combinations = []; });
   assert.notEqual(f.run(['--check']).status, 0);
+  f.edit('routing-policy', p => { delete p.allowed_combinations; });
   f.edit('executor-task', t => { t.supervision.repair = { invalid: true }; });
   assert.match(f.run(['--check']).stderr, /schema/);
   assert.equal(f.calls().length, 0);
@@ -356,6 +405,68 @@ test('supervision accepts normal work in three stages and stays bound through sa
     assert.notEqual(skipped.status, 0);
     assert.match(skipped.stderr, /supervisor authorization/);
   }
+});
+
+function reviewedWorkerCheckpoint(f) {
+  const initial = f.run([], { SUPERVISION_TEST: 'blocked' });
+  assert.notEqual(initial.status, 0); assert.equal(f.calls().length, 2);
+  const source = f.runs().find(run => run.decision.stage === 'worker');
+  assert.equal(source.outcome.complete, true); assert.equal(source.outcome.exit, 3);
+  const hashed = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import {writeSync} from 'node:fs';
+    import {configuration} from ${JSON.stringify(new URL('./routing-schema.mjs', import.meta.url).href)};
+    import {checkpointHashes,forStage} from ${JSON.stringify(new URL('./route-plan.mjs', import.meta.url).href)};
+    const cfg=forStage(configuration(process.argv[1]),'worker');
+    writeSync(1,JSON.stringify({cfg,hashes:checkpointHashes(process.argv[1],{cfg})}));
+  `, f.root], { env: f.env, encoding: 'utf8' });
+  assert.equal(hashed.status, 0, hashed.stderr);
+  const { cfg, hashes } = JSON.parse(hashed.stdout);
+  const cp = sealCheckpoint({
+    schema_version: 1, checkpoint_id: 'v2-worker-partial', task_id: cfg.t.task_id,
+    source_run_id: source.decision.run_id, source_model: source.decision.model, hashes,
+    outcome: { status: 'PARTIAL', error_type: null,
+      known_checks: [{ name: 'initial supervised worker', status: 'failed', evidence: 'Isolated worker returned BLOCKED after dispatch' }] },
+    completed_tasks: ['dispatch planning and the reviewed partial worker attempt'],
+    remaining_tasks: ['complete only the remaining worker implementation and normal review'],
+    uncertain_effects: [], ownership: { repository_hash: repositoryHash(f.root), owner: 'fixture-supervisor', paths: ['user.txt'] }
+  }, { reviewer: 'fixture-supervisor', approved_at: '2026-12-19T00:00:00Z', verified_at: '2026-12-19T00:00:01Z' });
+  const reference = 'artifacts/opencode/checkpoints/worker.json';
+  mkdirSync(join(f.root, 'artifacts/opencode/checkpoints'), { recursive: true });
+  json(join(f.root, reference), cp);
+  return { cp, source, reference };
+}
+
+test('reviewed supervised worker checkpoint restores its predecessor, never replays dispatch and rejects checkpoint replay', () => {
+  const f = supervised(), { cp, source, reference } = reviewedWorkerCheckpoint(f);
+  const result = f.run(['--checkpoint', reference]);
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal(f.calls().length, 4); // original dispatch/worker, resumed worker/review only
+  const runs = f.runs(), resumed = runs[2];
+  assert.deepEqual(runs.map(run => run.decision.stage), ['dispatch', 'worker', 'worker', 'review']);
+  assert.equal(resumed.decision.billing, 'free');
+  assert.equal(resumed.decision.predecessor, source.decision.predecessor);
+  assert.equal(resumed.decision.checkpoint.source_run_id, source.decision.run_id);
+  assert.equal(resumed.decision.checkpoint.checkpoint_hash, cp.checkpoint_hash);
+  assert.match(f.calls()[2].prompt, /Assign fixture work/);
+  assert.match(f.calls()[2].prompt, /dispatch planning and the reviewed partial worker attempt/);
+  assert.match(f.calls()[2].prompt, /never repeat or replay/);
+  assert.equal(readFileSync(join(f.root, 'user.txt'), 'utf8'), 'preserved\n');
+  const ledger = JSON.parse(readFileSync(join(f.root, 'artifacts/opencode/budget/state.json')));
+  assert.equal(ledger.checkpoints[cp.checkpoint_hash].run_id, resumed.decision.run_id);
+  assert.equal(runs.at(-1).outcome.verdict, 'ACCEPT');
+  assert.notEqual(f.run(['--checkpoint', reference]).status, 0);
+  assert.equal(f.calls().length, 4);
+});
+
+test('supervised checkpoint with stale workspace pauses before a worker or duplicate stage effect', () => {
+  const f = supervised(), { reference } = reviewedWorkerCheckpoint(f);
+  writeFileSync(join(f.root, 'user.txt'), 'changed after checkpoint review\n');
+  const result = f.run(['--checkpoint', reference]);
+  assert.notEqual(result.status, 0); assert.equal(f.calls().length, 2);
+  assert.equal(f.runs().length, 2);
+  const ledger = JSON.parse(readFileSync(join(f.root, 'artifacts/opencode/budget/state.json')));
+  assert.equal(Object.keys(ledger.checkpoints ?? {}).length, 0);
+  assert.equal(existsSync(join(f.root, 'artifacts/opencode/workspace.lock')), false);
 });
 
 test('batch orders dependencies, uses default C on old tasks, preserves root state and stops on blockers or cycles', () => {

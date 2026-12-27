@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { globalCatalogPath } from './catalog-store.mjs';
 import { consumerConfiguration, sharedPolicy } from './consumer-config.mjs';
 
+export const SELECTION_CONTRACT = 'quota-aware-routing-v1';
 export const axes = ['plan_following', 'implementation', 'debugging', 'refactoring', 'tool_use', 'complexity_fit', 'cost_efficiency'];
 export const phases = ['implementation', 'fallback', 'repair', 'validation', 'specialist'];
 export const assert = (value, message) => { if (!value) throw Object.assign(Error(message), { safe: true }); };
@@ -132,7 +133,8 @@ export function configuration(root) {
   const overrides = existsSync(local(root, '.agents/routing-policy.json')) ? json(root, '.agents/routing-policy.json') : null;
   const centralCatalog = shared ? catalog(JSON.parse(readFileSync(globalCatalogPath(), 'utf8'))) : null;
   const p = shared ? sharedPolicy(shared, centralCatalog, overrides, root) : overrides;
-  object(p, ['schema_version', 'enabled', 'minimum_score', 'default_go', 'specialists', 'allow_provisional', 'auto_fallback', 'reserve_multiplier'], ['catalog', 'allowed_combinations', 'credits', 'emergency_families']);
+  object(p, ['schema_version', 'enabled', 'minimum_score', 'default_go', 'specialists', 'allow_provisional', 'auto_fallback', 'reserve_multiplier'], ['catalog', 'allowed_combinations', 'credits', 'emergency_families', 'first']);
+  assert(p.first === undefined || ['free', 'go'].includes(p.first), 'Project first must be free or go');
   assert(p.emergency_families === undefined || (shared && Array.isArray(p.emergency_families)), 'Emergency approvals require shared configuration');
   assert(p.credits === undefined || text(p.credits), 'Invalid shared credits path');
   const scope = p.catalog ?? (existsSync(local(root, '.agents/model-catalog.json')) ? 'project' : 'global');

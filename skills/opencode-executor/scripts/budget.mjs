@@ -10,15 +10,26 @@ export function readState(root, budget) {
   if (!existsSync(file)) {
     const runs = local(root, 'artifacts/opencode/runs');
     assert(!existsSync(runs) || readdirSync(runs).length === 0, 'Budget ledger missing; reconcile previous run records explicitly');
-    return { schema_version: 1, period: budget.period, credit_unit: budget.credit_unit, runs: {}, tasks: {} };
+    return { schema_version: 1, period: budget.period, credit_unit: budget.credit_unit, runs: {}, tasks: {}, checkpoints: {} };
   }
   const s = JSON.parse(readFileSync(file, 'utf8'));
-  object(s, ['schema_version', 'period', 'credit_unit', 'runs', 'tasks']);
+  object(s, ['schema_version', 'period', 'credit_unit', 'runs', 'tasks'], ['checkpoints']);
   assert(s.schema_version === 1 && s.period === budget.period && s.credit_unit === budget.credit_unit, 'Budget period/unit changed: reconcile ledger explicitly');
   for (const r of Object.values(s.runs)) {
     assert(r.decision && digest(r.decision) === r.decision_hash, 'Damaged decision ledger');
     assert(['admitted', 'started', 'finished'].includes(r.state), 'Damaged start state');
   }
+  // The optional ledger records which reviewed partial checkpoints already
+  // consumed a start. Missing data is a legacy ledger, never an implicit resume.
+  s.checkpoints ??= {};
+  assert(s.checkpoints && typeof s.checkpoints === 'object' && !Array.isArray(s.checkpoints), 'Damaged checkpoint ledger');
+  for (const [hash, entry] of Object.entries(s.checkpoints)) {
+    assert(/^[a-f0-9]{64}$/.test(hash), 'Damaged checkpoint ledger key');
+    object(entry, ['checkpoint_id', 'task_id', 'source_run_id', 'run_id', 'decision_hash', 'admitted_at']);
+    assert([entry.checkpoint_id, entry.task_id, entry.source_run_id, entry.run_id].every(v => typeof v === 'string' && v.length > 0 && v.length <= 500 && !/[\r\n\0]/.test(v)), 'Damaged checkpoint ledger identity');
+    assert(/^[a-f0-9]{64}$/.test(entry.decision_hash) && typeof entry.admitted_at === 'string' && Number.isFinite(Date.parse(entry.admitted_at)), 'Damaged checkpoint ledger decision');
+  }
+  for (const task of Object.values(s.tasks)) task.go_reselects ??= 0;
   return s;
 }
 export function atomicJSON(path, value, spaces = 0) {

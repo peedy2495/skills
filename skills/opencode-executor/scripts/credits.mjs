@@ -137,6 +137,27 @@ export function checkVolume(d, held, volume, phase, now) {
     credits_config_hash: configHash(d), wait_for_reset: v.wait_for_reset === true });
 }
 
+export const GO_PREFERENCE_THRESHOLD = 10;
+function rollingQuota(d, phase, now, at = now, without = null) {
+  const snap = d.state.snapshot, v = d.volume;
+  if (!snap || !v.enabled) return null;
+  const current = snap.usage.rolling, reset = Date.parse(current.resetsAt);
+  if (!(reset > now)) return null;
+  const held = Object.entries(d.state.runs).filter(([id]) => id !== without).map(([, r]) => r);
+  const inWindow = held.filter(r => r.state !== 'finished' || r.usage_credits === null ||
+    (r.window_resets.rolling !== null && Date.parse(r.window_resets.rolling) > at));
+  const heldPercent = inWindow.reduce((n, r) => n + r.reservation.volume.rolling, 0);
+  const protectedPercent = ['repair', 'validation'].filter(p => p !== phase).reduce((n, p) =>
+    n + Math.max(0, v.reserves_percent[p] - inWindow.filter(r => r.phase === p).reduce((s, r) => s + r.reservation.volume.rolling, 0)), 0);
+  // A reset clears provider usage; completed known reservations also expire at
+  // their own reset, while active/unknown/stranded charges remain held.
+  const usedPercent = at >= reset ? 0 : current.status === 'ok' ? current.percent : v.max_percent.rolling;
+  const raw = v.max_percent.rolling - usedPercent - heldPercent - protectedPercent - v.rounding_margin_percent;
+  return { headroom: Math.max(0, raw), term: raw, percent: current.percent, held_percent: heldPercent,
+    protected_percent: protectedPercent, rounding_margin_percent: v.rounding_margin_percent,
+    limit_percent: v.max_percent.rolling, resets_at: current.resetsAt };
+}
+
 export async function withCredits(root, reference, fn, { fetch: request = globalThis.fetch, now = () => Date.now(), codex } = {}) {
   if (reference === undefined || reference === null) return fn(null);
   const path = creditsPath(root, reference);
@@ -190,6 +211,28 @@ export async function withCredits(root, reference, fn, { fetch: request = global
           return null;
         }
       },
+      // Selection preference uses only the rolling short window. Weekly/monthly
+      // capacity remains a hard admission constraint in checkVolume().
+      rollingQuota(phase, without = null) {
+        if (!ctx.live || ctx.unavailable || !d.volume.enabled) return null;
+        return rollingQuota(d, phase, now(), now(), without);
+      },
+      rollingThresholdError(phase) {
+        const clock = now();
+        const quota = ctx.live && !ctx.unavailable && d.volume.enabled ? rollingQuota(d, phase, clock) : null;
+        const reset = quota ? Date.parse(quota.resets_at) : clock;
+        const projected = quota ? rollingQuota(d, phase, clock, reset) : null;
+        const waitable = d.volume.wait_for_reset === true && projected !== null && projected.term > GO_PREFERENCE_THRESHOLD;
+        if (!waitable) return Object.assign(Error('Go rolling headroom at or below 10% with no qualified Free route; start paused'), {
+          safe: true, code: 'credits_paused', wait_for_reset: false, blocking_windows: ['rolling'],
+          windows: quota ? { rolling: quota } : null,
+          projected_rolling_headroom: projected?.term ?? null });
+        return Object.assign(Error('Go rolling headroom at or below 10% with no qualified Free route; start paused'), {
+          safe: true, code: 'credits_wait', wait_for_reset: true,
+          retry_at: new Date(reset + 1000).toISOString(), blocking_windows: ['rolling'],
+          credits_config_hash: hash, windows: { rolling: quota },
+          projected_rolling_headroom: projected.term });
+      },
       check(entry, reservation, phase, without = null, preview = false) {
         const a = d.volume.allowances[entry.model];
         const currentAllowance = a && now() <= Date.parse(`${a.valid_until}T23:59:59.999Z`);
@@ -241,6 +284,12 @@ export async function withCredits(root, reference, fn, { fetch: request = global
         // identity/cost, but expose the unknown percentage to every other start.
         if (startFunding.volume_basis === 'token-price') r.reservation = { ...r.reservation, volume: units(() => 0) };
         r.state = 'started'; ctx.persist();
+      },
+      release(decision) {
+        const r = d.state.runs[decision.run_id];
+        assert(r?.state === 'admitted' && r.project_hash === digest(realpathSync(root)) && r.decision_hash === digest(decision), 'Shared release missing or already started');
+        assert(decision.shared_credits.config_hash === hash, 'Shared credit configuration changed before release');
+        delete d.state.runs[decision.run_id]; ctx.persist();
       },
       settle(decision, usage) {
         const r = d.state.runs[decision.run_id];

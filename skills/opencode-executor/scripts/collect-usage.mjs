@@ -48,9 +48,12 @@ export function collectUsage(file, entry, cliVersion) {
   const errorType = v2 && errors.length && /^provider\.(?:rate-limit|internal|transport|go-limit|free-limit|quota|budget-limit|model-budget-limit|auth|no-route|timeout|invalid-request|invalid-output|unsupported-operation|content-filter|unknown)$/.test(errors[0].error?.type)
     ? errors[0].error.type : null;
   const retryAfter = v2 && integer(errors[0]?.error?.retryAfterMs) ? errors[0].error.retryAfterMs : null;
+  const quotaFailure = v2 && valid && errors.length > 0 && errors.every(e => e.error?.type === 'provider.go-limit') ? 'go'
+    : v2 && valid && errors.length > 0 && errors.every(e => e.error?.type === 'provider.free-limit') ? 'free' : null;
+  const quotaBeforeWork = quotaFailure !== null && events.every(e => e.type === 'error');
   return {
     ...(v2 ? { session_id: sessions.size === 1 && typeof events[0]?.sessionID === 'string' ? events[0].sessionID : null,
-      error_type: errorType, retry_after_ms: retryAfter } : {}),
+      error_type: errorType, retry_after_ms: retryAfter, quota_failure: quotaFailure, quota_before_work: quotaBeforeWork } : {}),
     usage: { tokens, credits }, counts: measured ? counts : null,
     accounting: { tokens: measured ? 'cli-reported' : 'unknown', credits: entry.billing === 'free' ? 'catalog-free' : credits === null ? 'unknown' : 'estimated-from-catalog' },
     error: errors.length ? (technical ? `provider_http_${v2 ? errors[0].error.status : errors[0].error.data.statusCode}` : errorType ?? 'unclassified_error') : null,
